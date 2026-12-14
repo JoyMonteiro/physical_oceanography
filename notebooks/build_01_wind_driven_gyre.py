@@ -16,7 +16,7 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 # The climt-fv repository and release tag the notebook installs.
 CLIMT_FV_REPO = "https://github.com/CliMT/climt-fv"
 CLIMT_FV_TAG = "v0.1.0"
-CLIMT_FV_INSTALL = f"git+{CLIMT_FV_REPO}@{CLIMT_FV_TAG}"
+CLIMT_FV_INSTALL = f"climt-fv[jax] @ git+{CLIMT_FV_REPO}@{CLIMT_FV_TAG}"  # the jax extra installs JAX
 
 # Run lengths (years): the shortest run whose ψ is within 2.2% of a 9-year run's,
 # max|ψ − ψ_9y| / max ψ_9y ≤ 0.022 (experiments 1 and 2: within 1% of 7-8 year runs). Residuals:
@@ -199,21 +199,28 @@ def _km(d):
 
 
 def plot_boundary_current(results, labels, p, scale=None):
-    """v at y = L_y/2 within 500 km of the west wall; analytic widths as 'r--' lines.
+    """v at y = L_y/2 within 700 km of the west wall; analytic widths as 'r--' lines
+    and the interior Sverdrup velocity v_S = curl τ/(ρ₀βH) (< 0: southward) as a 'k--' line.
 
     `p` is one SWParams or a list (one per result). `scale` (optional, one
-    factor per result) multiplies v, e.g. to compare a linear run made with
+    factor per result) multiplies v and v_S, e.g. to compare a linear run made with
     another τ₀. For nonlinear runs the inertial width δ_I = (U/β)^(1/2) from
     the run's peak speed U is drawn and printed too."""
     ps = list(p) if isinstance(p, (list, tuple)) else [p] * len(results)
     scale = scale or [1.0] * len(results)
     fig, ax = plt.subplots(figsize=(9, 5))
-    drawn = set()
+    drawn, drawn_vs = set(), set()
     for res, label, pp, k in zip(results, labels, ps, scale):
         x_c = _axes_km(pp)[0]
         v = k * np.asarray(res.state.v)[mid_row(pp)]
-        near = x_c <= 500
+        near = x_c <= 700
         ax.plot(x_c[near], v[near], "-o", markersize=3, label=label)
+        if pp.beta:  # interior Sverdrup flow at y = L/2: V_S / H, V_S = sverdrup_transport / L_x
+            v_s = k * sverdrup_transport(pp) / (pp.Lx * pp.H)
+            if round(v_s, 6) not in drawn_vs:
+                ax.axhline(v_s, color="k", linestyle="--", linewidth=1.2,
+                           label=f"interior Sverdrup v = curl τ/(ρ₀βH) = {v_s:.4f} m/s")
+                drawn_vs.add(round(v_s, 6))
         U = float(np.max(np.abs(v)))
         w = analytic_widths(pp, U if pp.nonlinear else None)
         text = (f"{label}: peak v = {U:.2f} m/s at x = {x_c[np.argmax(np.abs(v))]:.0f} km; "
@@ -223,17 +230,18 @@ def plot_boundary_current(results, labels, p, scale=None):
         print(text)
         for name, sym in (("stommel", r"$\delta_S$"), ("munk", r"$\delta_M$"), ("inertial", r"$\delta_I$")):
             d = w[name]
-            if d is None or not math.isfinite(d) or d > 500e3 or (sym, round(d / 1e3)) in drawn:
+            if d is None or not math.isfinite(d) or d > 700e3 or (sym, round(d / 1e3)) in drawn:
                 continue
             ax.axvline(d / 1e3, color="r", linestyle="--", linewidth=1.2)
             ax.text(d / 1e3, 0.97 - 0.3 * len(drawn), f"{sym} = {d / 1e3:.0f} km ", color="r",
                     rotation=90, va="top", ha="right", transform=ax.get_xaxis_transform())
             drawn.add((sym, round(d / 1e3)))
     ax.axhline(0.0, color="k", linewidth=0.8)
-    ax.set_xlim(0, 500)
+    ax.set_xlim(0, 700)
     ax.set_xlabel("distance from the western wall x (km)")
     ax.set_ylabel("meridional velocity v at y = L/2 (m s⁻¹)")
-    ax.set_title("Western boundary current (model: lines and markers; analytic widths: r--)")
+    ax.set_title("Western boundary current (model: lines and markers; analytic widths: r--; "
+                 "interior Sverdrup v: k--)", fontsize=10)
     ax.legend()
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
@@ -313,7 +321,8 @@ plt.show()
 plot_gyre(res1, p1, title="Experiment 1: linear Stommel gyre at the end of the run")
 print(f"Western boundary current transport (max ψ at y = L/2): {psi_mid[-1].max():.1f} Sv")
 print(f"Sverdrup transport across the basin |sverdrup_transport(p1)|: {abs(sverdrup_transport(p1)) / SV:.1f} Sv")
-print(f"Interior friction, r∇²ψ / (β ∂ψ/∂x) ≈ δ_S·π²/L = {p1.r / p1.beta * math.pi**2 / p1.Lx:.2f}")
+print(f"Interior friction, r∇²ψ / (β ∂ψ/∂x) = δ_S·π²(L − x)/L², largest at the western edge of the interior "
+      f"(x → 0): δ_S·π²/L = {p1.r / p1.beta * math.pi**2 / p1.Lx:.2f}")
 """
 
 E1_DIFFER = r"""
@@ -328,7 +337,9 @@ E2_EXPECT = r"""
 ## Experiment 2: Stommel's boundary current
 
 **What do you expect?** Double the drag $r$ of experiment 1. How do the width and the peak speed of the western
-boundary current change, and does the transport it carries change?
+boundary current change, and does the transport it carries change? (Textbook Stommel says the transport is the
+Sverdrup transport, independent of $r$: does experiment 1's interior friction, $\delta_S\pi^2/L$, which doubles
+with $r$, change that?)
 """
 
 E2_PARAMS = """
@@ -363,7 +374,8 @@ E3_EXPECT = r"""
 
 **What do you expect?** Replace drag by lateral viscosity: $r = 0$, $A = 2\times10^4$ m² s⁻¹, so
 $\delta_M = (A/\beta)^{1/3} = 100$ km. Does the current still peak at the wall when the wall is no-slip
-($v = 0$ on the wall)? And when it is free-slip (no stress on the wall)?
+($v = 0$ on the wall)? And when it is free-slip (no stress on the wall)? East of the jet the whole interior flows
+south at the Sverdrup velocity: does $v$ settle onto that flow smoothly, or overshoot it?
 """
 
 E3_PARAMS = """
@@ -378,7 +390,7 @@ years3 = {years3}     # run length (years): without drag the basin rings for ~2 
 E3_RUN = """
 res3 = run_experiment(p3, years3)
 runs3 = globals().get("runs3", {})   # every run of this experiment is kept, so the plot compares them
-runs3[f"walls = {p3.walls}, A = {p3.A:g} m² s⁻¹"] = (res3, p3)
+runs3[f"walls = {p3.walls}, A = {p3.A:g} m² s⁻¹, r = {p3.r:g} s⁻¹"] = (res3, p3)
 """
 
 E3_PLOT = """
@@ -387,9 +399,13 @@ plot_gyre(res3, p3, title=f"Experiment 3: Munk gyre, {p3.walls} walls")
 """
 
 E3_DIFFER = r"""
-**How does it differ?** With $r = 0$, find the offshore counter-current ($v < 0$ east of the jet). Switch to
-`walls="free-slip"` and rerun: how do the peak speed and its position change? (Add back the drag, `r=2e-6`: is
-there still a counter-current?) A smaller $A$ makes the code warn about δ_M. Each width is checked on its own, so
+**How does it differ?** The black dashed line is the interior Sverdrup velocity $\mathrm{curl}\,\tau/(\rho_0\beta H)$.
+East of the jet all the water flows south, so $v < 0$ alone is not a counter-current: look for where $v$ drops
+*below* the dashed line. With $r = 0$, where is that overshoot, in units of $\delta_M$, and how far below the line
+does it go? Switch to `walls="free-slip"` and rerun: how do the peak speed, its position and the overshoot change?
+Then go back to no-slip and add the drag, `r=2e-6` (the runs are overlaid): does $v$ still drop below the dashed
+line? What has the drag done to the boundary layer, and what to the interior flow (recall experiment 1's interior
+friction)? A smaller $A$ makes the code warn about δ_M. Each width is checked on its own, so
 the δ_M warning appears even when $r$ is large enough to resolve the current, and the δ_S warning even when $A$ is.
 """
 
@@ -432,6 +448,7 @@ its momentum, and where does the gyre's centre go?
 """
 
 E5_PARAMS = """
+# p5 copies p3 as experiment 3 last ran it (walls, r, A): rerun experiment 3 as given for the no-slip, r = 0 gyre.
 p5 = replace(p3, nonlinear=True, tau0={tau5})   # experiment 3, nonlinear; raise τ₀ in steps: 0.1, 0.2, 0.3, 0.4
 years5 = {years5}                               # run length (years)
 """
