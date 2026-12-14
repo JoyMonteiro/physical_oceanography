@@ -13,8 +13,10 @@ from pathlib import Path
 import nbformat
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-# The one line to change when climt-fv is published (org and tag).
-CLIMT_FV_INSTALL = "git+https://github.com/<CliMT org>/climt-fv@<tag>"
+# The climt-fv repository and release tag the notebook installs.
+CLIMT_FV_REPO = "https://github.com/CliMT/climt-fv"
+CLIMT_FV_TAG = "v0.1.0"
+CLIMT_FV_INSTALL = f"git+{CLIMT_FV_REPO}@{CLIMT_FV_TAG}"
 
 # Run lengths (years): the shortest run whose ψ is within 2.2% of a 9-year run's,
 # max|ψ − ψ_9y| / max ψ_9y ≤ 0.022 (experiments 1 and 2: within 1% of 7-8 year runs). Residuals:
@@ -51,7 +53,7 @@ INTRO = r"""
 A single layer of warm water — the thermocline layer, $H = 500$ m thick, with reduced gravity
 $g' = 0.02$ m s⁻² — floats on a deep, motionless ocean in a 2000 km × 2000 km basin on a β-plane,
 $f = f_0 + \beta (y - L/2)$. A wind stress $\tau_x = -\tau_0 \cos(\pi y / L)$ (easterlies in the south,
-westerlies in the north) drives it from rest. The model, [climt-fv](https://github.com/CliMT/climt-fv),
+westerlies in the north) drives it from rest. The model, [climt-fv](@CLIMT_FV_REPO@),
 solves the rotating shallow-water equations
 
 $$\frac{\partial \mathbf{u}}{\partial t} + (f + \zeta)\,\hat{\mathbf{k}} \times \mathbf{u} + \nabla\Big(g' h + \tfrac{1}{2}|\mathbf{u}|^2\Big)
@@ -476,7 +478,7 @@ def build(years=None, tau5=TAU0_NONLINEAR):
     """The notebook; `years` overrides YEARS (e.g. short runs for a smoke test)."""
     years = {**YEARS, **(years or {})}
     cells = [
-        md(INTRO.replace("@COLAB_URL@", COLAB_URL)),
+        md(INTRO.replace("@COLAB_URL@", COLAB_URL).replace("@CLIMT_FV_REPO@", CLIMT_FV_REPO)),
         code(INSTALL, form=True),
         code(IMPORTS),
         code(SETUP, form=True),
