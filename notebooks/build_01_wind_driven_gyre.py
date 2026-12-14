@@ -16,12 +16,13 @@ from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 # The one line to change when climt-fv is published (org and tag).
 CLIMT_FV_INSTALL = "git+https://github.com/<CliMT org>/climt-fv@<tag>"
 
-# Run lengths (years), chosen so each experiment is within ~2% of steady (max |Δψ| relative to
-# max ψ, against a run 1.5× longer) and runs in under 40 s on a laptop CPU (M3 Pro: about
-# 0.53 ms per linear step, 0.43 ms per nonlinear step at Δt ≈ 0.94 h). One long Rossby wave
-# crossing is 3.2 years. Without drag (r = 0, experiments 3 and 5) the basin rings for about two
-# crossings; without β (experiment 4) friction alone spins the gyre up, e-folding in about 1.5 years.
-YEARS = {1: 4.5, 2: 3.5, 3: 6.0, 4: 6.0, 5: 6.0}
+# Run lengths (years): the shortest run whose ψ is within 2.2% of a 9-year run's,
+# max|ψ − ψ_9y| / max ψ_9y ≤ 0.022 (experiments 1 and 2: within 1% of 7-8 year runs). Residuals:
+# exp 3 (Munk, r = 0) 2.2% at 6.0 y (2.9% at 5.6 y), exp 4 (β = 0) 1.7% at 5.5 y (2.5% at 5.0 y),
+# exp 5 (nonlinear Munk) 2.0% at 5.6 y. One long Rossby wave crossing is 3.2 years; without drag
+# the basin rings for about two crossings, and without β friction alone spins the gyre up.
+# Δt ≈ 0.94 h; an idle M3 Pro takes about 0.50 ms per linear and 0.37 ms per nonlinear step.
+YEARS = {1: 4.5, 2: 3.5, 3: 6.0, 4: 5.5, 5: 5.6}
 TAU0_NONLINEAR = 0.2  # N m⁻²: δ_I = (U/β)^(1/2) ≈ 120 km against δ_M = 100 km; min h ≈ 380 m
 
 REPO = "JoyMonteiro/physical_oceanography"
