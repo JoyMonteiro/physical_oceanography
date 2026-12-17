@@ -1,0 +1,117 @@
+"""Render a climt-fv ``ModeRun`` as a movie of sea level d (cm) with current
+arrows, a calibration arrow, a day counter and the wind structure."""
+
+import math
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.animation import FuncAnimation
+from climt_fv.shallow_water.params import wind_profile
+
+_DAY = 86400.0
+_CAL_SPEED = 0.1  # calibration arrow, m s⁻¹ (10 cm s⁻¹)
+
+
+def velocity_at_centres(u, v, domain):
+    """u (ny, n_u) and v (ny + 1, nx) face fields averaged to cell centres."""
+    u = np.asarray(u, dtype=np.float64)
+    v = np.asarray(v, dtype=np.float64)
+    if domain.periodic_x:
+        uc = 0.5 * (u + np.roll(u, -1, axis=1))
+    else:
+        uc = 0.5 * (u[:, :-1] + u[:, 1:])
+    return uc, 0.5 * (v[:-1] + v[1:])
+
+
+def arrow_vectors(u, v, sqrt_arrows=False):
+    """Arrow components; with ``sqrt_arrows`` (C.9) (u, v)/|u|^{1/2}, so the
+    arrow length is the square root of the speed (zero speed gives zero)."""
+    if not sqrt_arrows:
+        return u, v
+    speed = np.hypot(u, v)
+    scale = np.where(speed > 0, 1.0 / np.sqrt(np.where(speed > 0, speed, 1.0)), 0.0)
+    return u * scale, v * scale
+
+
+def _wind_arrows(domain, winds, every):
+    """Static wind-structure arrows τ₀XY (N m⁻²) at a sparse set of centres."""
+    lon, lat = domain.lon_c[::every], domain.lat_c[::every]
+    x, y = domain.x_of(lon), domain.y_of(lat)
+    tx = np.zeros((lat.size, lon.size))
+    ty = np.zeros_like(tx)
+    for w in winds:
+        field = w.tau0 * np.outer(wind_profile(y, w.y_m, w.dy, "none", w.y_plateau),
+                                  wind_profile(x, w.x_m, w.dx, w.x_flat))
+        if w.component == "x":
+            tx += field
+        else:
+            ty += field
+    return lon, lat, tx, ty
+
+
+def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
+                    sqrt_arrows=False, vmax=None, winds=(), title=""):
+    """A FuncAnimation of sea level d (cm) of mode ``mode_index`` of ``run``."""
+    fr = run.frames[mode_index]
+    d_cm = 100.0 * np.asarray(fr["d"], dtype=np.float64)
+    n = d_cm.shape[0]
+    if vmax is None:
+        vmax = float(np.max(np.abs(d_cm))) or 1.0
+    levels = np.linspace(-vmax, vmax, 21)
+    lon, lat = domain.lon_c, domain.lat_c
+    if arrow_every is None:
+        arrow_every = max(1, max(lon.size, lat.size) // 25)
+    s = slice(None, None, arrow_every)
+
+    fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
+    cf = ax.contourf(lon, lat, d_cm[0], levels=levels, cmap="RdBu_r", extend="both")
+    fig.colorbar(cf, ax=ax, label="sea level d (cm)")
+    ax.set_aspect("equal")
+    ax.set_xlabel("longitude (°E)")
+    ax.set_ylabel("latitude (°N)")
+    if title:
+        ax.set_title(title)
+    day = ax.text(0.02, 0.96, "", transform=ax.transAxes, va="top",
+                  bbox=dict(facecolor="white", alpha=0.8, edgecolor="none"))
+
+    if winds:
+        wl, wp, tx, ty = _wind_arrows(domain, winds, max(1, 2 * arrow_every))
+        wq = ax.quiver(wl, wp, tx, ty, color="tab:green", alpha=0.6, width=0.004)
+        ax.quiverkey(wq, 0.85, 1.03, 0.1, "wind 0.1 N m⁻²", labelpos="W", color="tab:green")
+
+    quiver = None
+    if arrows:
+        uc, vc = velocity_at_centres(fr["u"][0], fr["v"][0], domain)
+        qu, qv = arrow_vectors(uc[s, s], vc[s, s], sqrt_arrows)
+        quiver = ax.quiver(lon[s], lat[s], qu, qv, color="k", width=0.003)
+        cal = math.sqrt(_CAL_SPEED) if sqrt_arrows else _CAL_SPEED
+        ax.quiverkey(quiver, 0.15, 1.03, cal, "10 cm s⁻¹", labelpos="E")
+
+    state = {"cf": cf}
+
+    def update(i):
+        state["cf"].remove()
+        state["cf"] = ax.contourf(lon, lat, d_cm[i], levels=levels, cmap="RdBu_r", extend="both")
+        day.set_text(f"day {run.t[i] / _DAY:.1f}")
+        if quiver is not None:
+            uc, vc = velocity_at_centres(fr["u"][i], fr["v"][i], domain)
+            quiver.set_UVC(*arrow_vectors(uc[s, s], vc[s, s], sqrt_arrows))
+        return []
+
+    update(0)
+    anim = FuncAnimation(fig, update, frames=n, interval=150, blit=False)
+    anim.quiver = quiver
+    plt.close(fig)
+    return anim
+
+
+def show(anim):
+    """The animation as IPython HTML (JavaScript player)."""
+    from IPython.display import HTML
+
+    return HTML(anim.to_jshtml())
+
+
+def save_mp4(anim, path, fps=8):
+    """Write the animation to ``path`` as MP4 (needs ffmpeg)."""
+    anim.save(path, writer="ffmpeg", fps=fps)
