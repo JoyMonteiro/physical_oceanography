@@ -5,11 +5,14 @@ import math
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.animation import FuncAnimation
 from climt_fv.shallow_water.params import wind_profile
+from matplotlib.animation import FuncAnimation
+from matplotlib.ticker import MaxNLocator
 
 _DAY = 86400.0
 _CAL_SPEED = 0.1  # calibration arrow, m s⁻¹ (10 cm s⁻¹)
+_N_BINS = 21     # colour bins; odd, so that the middle bin straddles 0 and round-off stays white
+_AX_WIDTH = 7.0  # in, the map's width within a 9-in figure (the colour bar takes the rest)
 
 
 def velocity_at_centres(u, v, domain):
@@ -57,26 +60,30 @@ def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
     n = d_cm.shape[0]
     if vmax is None:
         vmax = float(np.max(np.abs(d_cm))) or 1.0
-    levels = np.linspace(-vmax, vmax, 21)
+    levels = np.linspace(-vmax, vmax, _N_BINS + 1)
     lon, lat = domain.lon_c, domain.lat_c
     if arrow_every is None:
         arrow_every = max(1, max(lon.size, lat.size) // 25)
     s = slice(None, None, arrow_every)
 
-    fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-    cf = ax.contourf(lon, lat, d_cm[0], levels=levels, cmap="RdBu_r", extend="both")
-    fig.colorbar(cf, ax=ax, label="sea level d (cm)")
+    # Height from the basin's aspect (equal axes), plus room for the title, keys and labels.
+    aspect = (domain.lat_n - domain.lat_s) / (domain.lon_e - domain.lon_w)
+    fig, ax = plt.subplots(figsize=(9, min(7.0, max(3.0, _AX_WIDTH * aspect + 1.6))), layout="constrained")
+    shade = dict(levels=levels, cmap="RdBu_r", extend="both", zorder=0)  # zorder 0: arrows stay on top
+    cf = ax.contourf(lon, lat, d_cm[0], **shade)
+    ticks = [t for t in MaxNLocator(nbins=8, symmetric=True).tick_values(-vmax, vmax) if abs(t) <= vmax * (1 + 1e-9)]
+    fig.colorbar(cf, ax=ax, label="sea level d (cm)", ticks=ticks)
     ax.set_aspect("equal")
     ax.set_xlabel("longitude (°E)")
     ax.set_ylabel("latitude (°N)")
     if title:
-        ax.set_title(title)
+        ax.set_title(title, pad=22)  # room for the arrow keys drawn just above the map
     day = ax.text(0.02, 0.96, "", transform=ax.transAxes, va="top",
                   bbox=dict(facecolor="white", alpha=0.8, edgecolor="none"))
 
     if winds:
         wl, wp, tx, ty = _wind_arrows(domain, winds, max(1, 2 * arrow_every))
-        wq = ax.quiver(wl, wp, tx, ty, color="tab:green", alpha=0.6, width=0.004)
+        wq = ax.quiver(wl, wp, tx, ty, color="tab:green", alpha=0.6, width=0.004, zorder=2)
         ax.quiverkey(wq, 0.85, 1.03, 0.1, "wind 0.1 N m⁻²", labelpos="W", color="tab:green")
 
     quiver = None
@@ -92,7 +99,7 @@ def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
         uc, vc = velocity_at_centres(fr["u"][0], fr["v"][0], domain)
         qu, qv = arrow_vectors(uc[s, s], vc[s, s], sqrt_arrows)
         quiver = ax.quiver(lon[s], lat[s], qu, qv, color="k", width=0.003,
-                           angles="xy", scale_units="xy", scale=scale)
+                           angles="xy", scale_units="xy", scale=scale, zorder=3)
         cal = math.sqrt(_CAL_SPEED) if sqrt_arrows else _CAL_SPEED
         ax.quiverkey(quiver, 0.15, 1.03, cal, "10 cm s⁻¹", labelpos="E")
 
@@ -100,7 +107,7 @@ def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
 
     def update(i):
         state["cf"].remove()
-        state["cf"] = ax.contourf(lon, lat, d_cm[i], levels=levels, cmap="RdBu_r", extend="both")
+        state["cf"] = ax.contourf(lon, lat, d_cm[i], **shade)
         day.set_text(f"day {run.t[i] / _DAY:.1f}")
         if quiver is not None:
             uc, vc = velocity_at_centres(fr["u"][i], fr["v"][i], domain)
@@ -110,6 +117,7 @@ def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
     update(0)
     anim = FuncAnimation(fig, update, frames=n, interval=150, blit=False)
     anim.quiver = quiver
+    anim.levels = levels
     plt.close(fig)
     return anim
 

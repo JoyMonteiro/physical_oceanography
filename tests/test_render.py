@@ -80,3 +80,38 @@ def test_show_embed_limit(case, monkeypatch):
     show(anim, embed_limit=123.0)
     assert seen["lim"] == 123.0
     assert mpl.rcParams["animation.embed_limit"] == before
+
+
+def test_arrows_drawn_above_shading(case):
+    """The shading is redrawn every frame; the arrows must stay on top of it."""
+    dom, run = case
+    anim = sea_level_movie(run, dom, arrow_every=1)
+    anim._func(2)
+    ax = anim.quiver.axes
+    shading = [a for a in ax.get_children() if a is not anim.quiver and a.__class__.__name__ in
+               ("QuadContourSet", "ContourSet", "PathCollection")]
+    assert shading
+    assert all(anim.quiver.get_zorder() > a.get_zorder() for a in shading)
+
+
+def test_zero_inside_middle_colour_bin(case):
+    """Round-off (±1e-14) must not split into two colours: 0 lies inside the middle bin."""
+    dom, run = case
+    anim = sea_level_movie(run, dom)
+    lev = np.asarray(anim.levels)
+    assert not np.any(lev == 0.0)
+    mid = np.searchsorted(lev, 0.0)
+    assert lev[mid - 1] < 0.0 < lev[mid]
+    np.testing.assert_allclose(-lev[mid - 1], lev[mid])
+
+
+def test_figure_height_follows_domain(case):
+    dom, run = case   # 20° × 20°
+    wide = Domain(lon_w=0.0, lon_e=100.0, lat_s=-10.0, lat_n=10.0, res=1.0, coriolis="equatorial")
+    ny, nx = wide.ny, wide.nx_interior
+    frames = {"p": np.zeros((2, ny, nx), np.float32), "d": np.zeros((2, ny, nx), np.float32),
+              "u": np.zeros((2, ny, nx + 1), np.float32), "v": np.zeros((2, ny + 1, nx), np.float32)}
+    run_w = ModeRun(t=86400.0 * np.arange(1, 3), frames=[frames], dt=[600.0], steps_per_frame=[144])
+    h_square = sea_level_movie(run, dom)._fig.get_figheight()
+    h_wide = sea_level_movie(run_w, wide)._fig.get_figheight()
+    assert h_wide < h_square
