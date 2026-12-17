@@ -81,9 +81,18 @@ def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
 
     quiver = None
     if arrows:
+        # One scale for the whole run: the longest arrow of any frame spans one
+        # arrow spacing (degrees); a run that is all at rest falls back to 1.
+        longest = 0.0
+        for i in range(n):
+            uc, vc = velocity_at_centres(fr["u"][i], fr["v"][i], domain)
+            longest = max(longest, float(np.max(np.hypot(*arrow_vectors(uc[s, s], vc[s, s], sqrt_arrows)))))
+        spacing = arrow_every * domain.res
+        scale = longest / spacing if longest > 0 and np.isfinite(longest) else 1.0
         uc, vc = velocity_at_centres(fr["u"][0], fr["v"][0], domain)
         qu, qv = arrow_vectors(uc[s, s], vc[s, s], sqrt_arrows)
-        quiver = ax.quiver(lon[s], lat[s], qu, qv, color="k", width=0.003)
+        quiver = ax.quiver(lon[s], lat[s], qu, qv, color="k", width=0.003,
+                           angles="xy", scale_units="xy", scale=scale)
         cal = math.sqrt(_CAL_SPEED) if sqrt_arrows else _CAL_SPEED
         ax.quiverkey(quiver, 0.15, 1.03, cal, "10 cm s⁻¹", labelpos="E")
 
@@ -105,11 +114,17 @@ def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
     return anim
 
 
-def show(anim):
-    """The animation as IPython HTML (JavaScript player)."""
-    from IPython.display import HTML
+def show(anim, embed_limit=200.0):
+    """The animation as IPython HTML (JavaScript player).
 
-    return HTML(anim.to_jshtml())
+    ``embed_limit`` (MB) replaces matplotlib's 20 MB default, which silently
+    truncates the player for real runs; 200 MB covers the rendered output of
+    runs within the driver's 1 GB frame budget. It is set only for this call."""
+    from IPython.display import HTML
+    import matplotlib as mpl
+
+    with mpl.rc_context({"animation.embed_limit": embed_limit}):
+        return HTML(anim.to_jshtml())
 
 
 def save_mp4(anim, path, fps=8):

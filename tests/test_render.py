@@ -42,3 +42,41 @@ def test_show_html(case):
     dom, run = case
     html = show(sea_level_movie(run, dom))
     assert "<script" in html.data
+
+
+@pytest.mark.parametrize("zero_first", [False, True])
+def test_arrow_scale_fixed(case, zero_first):
+    dom, run = case
+    if zero_first:
+        run.frames[0]["u"][0] = 0.0
+        run.frames[0]["v"][0] = 0.0
+    anim = sea_level_movie(run, dom, arrow_every=1)
+    q = anim.quiver
+    scales = []
+    for i in (0, 2):
+        anim._func(i)
+        q.figure.canvas.draw()
+        scales.append(q.scale)
+    assert np.isfinite(scales[0]) and scales[0] > 0
+    assert scales[0] == scales[1]
+
+
+def test_all_zero_scale_finite(case):
+    dom, run = case
+    for k in ("u", "v"):
+        run.frames[0][k][:] = 0.0
+    anim = sea_level_movie(run, dom)
+    anim.quiver.figure.canvas.draw()
+    assert np.isfinite(anim.quiver.scale)
+
+
+def test_show_embed_limit(case, monkeypatch):
+    import matplotlib as mpl
+    dom, run = case
+    anim = sea_level_movie(run, dom)
+    seen = {}
+    monkeypatch.setattr(anim, "to_jshtml", lambda: seen.setdefault("lim", mpl.rcParams["animation.embed_limit"]) and "<script>")
+    before = mpl.rcParams["animation.embed_limit"]
+    show(anim, embed_limit=123.0)
+    assert seen["lim"] == 123.0
+    assert mpl.rcParams["animation.embed_limit"] == before
