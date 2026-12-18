@@ -316,8 +316,8 @@ the gravity waves spread from the walls into the interior: which wavelengths lea
 Now set `component = "x"` (Video 10.1b, an eastward wind). Which way is the Ekman drift now? Water is
 carried away from one wall and towards the other all the time: what happens to the sea level and the
 currents along the walls? The book quotes coastal currents of 199 cm/s at the end of its video; compare
-the check's numbers (why is the current on the first row slower than $Ft$?). Then try `coriolis = "beta"` (Videos 10.2a, 10.2b): where do the inertial oscillations
-go?
+the check's numbers (why is the current on the first row slower than $Ft$?). Then try
+`coriolis = "beta"` (Videos 10.2a, 10.2b): where do the inertial oscillations go?
 """
 
 # ----------------------------------------------------------------- Video 10.4

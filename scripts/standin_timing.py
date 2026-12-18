@@ -5,8 +5,8 @@
 Runs the movie's cells (imports, setup, knobs, run, show: ``timing_cells`` of the build script) in a
 fresh Python process limited to 2 threads, checks with ``ps`` that the process stays at or below 200%
 CPU, and prints the wall time of the run and show cells, and of the check cell where the movie has one
-(JAX compilation and the movie's rendering included), and 2× that, the stand-in for Colab's free CPU (2 vCPUs; spec §9a.2). Pass ``--days D`` to
-override the movie's run length.
+(JAX compilation and the movie's rendering included), and 2× that, the stand-in for Colab's free CPU
+(2 vCPUs; spec §9a.2). Pass ``--days D`` to override the movie's run length.
 
 The thread limit: the plan's ``OMP_NUM_THREADS=2`` and
 ``XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=2"`` are set, but in
