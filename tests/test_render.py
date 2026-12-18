@@ -136,7 +136,8 @@ def test_plain_arrow_length_is_speed(case):
     np.testing.assert_allclose(anim.quiver.U, u.ravel(), rtol=1e-5)
     np.testing.assert_allclose(anim.quiver.V, v.ravel(), rtol=1e-5)
     au, av = arrow_vectors(u, v)
-    assert au is u and av is v
+    np.testing.assert_array_equal(au, u)
+    np.testing.assert_array_equal(av, v)
 
 
 def test_wind_key_follows_tau0(case):

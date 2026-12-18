@@ -149,9 +149,26 @@ be within the measured error bars of the model's validation tests.
 INSTALL = f"""
 #@title Install climt-fv and lcs-movies (Colab) {{ display-mode: "form" }}
 import importlib.util
+import sys
+from pathlib import Path
 
-if not all(importlib.util.find_spec(m) for m in ("climt_fv", "lcs_movies")):  # else already installed
+
+def has(package, subpackage=None):  # installed (with that subpackage), checked without importing it
+    spec = importlib.util.find_spec(package)  # a top-level lookup imports nothing
+    if spec is None:
+        return False
+    return subpackage is None or any(Path(p, subpackage).is_dir() for p in spec.submodule_search_locations or [])
+
+
+# climt_fv.lcs is new in climt-fv v0.2.0: a runtime that has v0.1.0 (e.g. from the gyre notebook) upgrades.
+if not (has("climt_fv", "lcs") and has("lcs_movies")):
     %pip install -q "{CLIMT_FV_INSTALL}" "{LCS_MOVIES_INSTALL}"
+    # pip cannot replace a package this Python has already imported; a forced reinstall would not
+    # help either. If an older climt_fv was imported in this runtime, restart it (Colab: Runtime >
+    # Restart session) and run the notebook again from the top.
+    if "climt_fv" in sys.modules:
+        print("climt-fv was upgraded after an older version was imported: restart the runtime "
+              "and run the notebook again from the top.")
 """
 
 IMPORTS = """
