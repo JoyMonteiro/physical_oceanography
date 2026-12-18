@@ -73,10 +73,10 @@ gives c. No mixing (A = A′ = 0) and ν_h = 0 throughout, as in the captions.
 |       |                                                    | Grid 0.25° (gate 6 bars). 90 d, daily frames.  |
 
 All defaults raise no regime warnings (``Domain.regime_warnings``). All but 7.2b stay under the
-driver's cell-step budget; 7.2b runs two years by design and the driver's budget warning is expected. Grids against the Task 8 bars (tests/test_lcs_wave_gates.py in climt-fv): the
-bars are 1.5× the 0.25° errors, so 0.25° is the coarsest grid within them for 7.4a and the three
-equatorial movies; 7.1 uses the book's finer grid for its 1° bump, and 7.2b needs a finer grid
-because of its poleward wall.
+driver's cell-step budget; 7.2b runs two years by design and the driver's budget warning is expected.
+Grids against the Task 8 bars (tests/test_lcs_wave_gates.py in climt-fv): the bars are 1.5× the 0.25°
+errors, so 0.25° is the coarsest grid within them for 7.4a and the three equatorial movies; 7.1 uses
+the book's finer grid for its 1° bump, and 7.2b needs a finer grid because of its poleward wall.
 
 Stand-in Colab times (2 threads, 2× the wall time of the run and show cells): run
 ``python scripts/standin_timing.py notebooks/build_02_waves.py <movie>``. Every default except 7.2b is
@@ -135,7 +135,8 @@ eq. C.1), with no wind and no mixing:
 
 $$\frac{\partial u_n}{\partial t} - f v_n + \frac{\partial p_n}{\partial x} = \nu_h\nabla^2 u_n,\qquad
 \frac{\partial v_n}{\partial t} + f u_n + \frac{\partial p_n}{\partial y} = \nu_h\nabla^2 v_n,\qquad
-\frac{1}{c_n^2}\frac{\partial p_n}{\partial t} + \frac{\partial u_n}{\partial x} + \frac{\partial v_n}{\partial y} = 0 .$$
+\frac{1}{c_n^2}\frac{\partial p_n}{\partial t} + \frac{\partial u_n}{\partial x}
++ \frac{\partial v_n}{\partial y} = 0 .$$
 
 $p_n$ is the mode's pressure, $c_n$ its wave speed, and the movies show its sea level $d_n = p_n/g$ (colours,
 cm) and currents $(u_n, v_n)$ (arrows). All runs use mode 1 of the book's realistic stratification
@@ -301,9 +302,9 @@ The bump now has $R = 10°$ and sits at (60°E, 30°N), with open eastern and we
 and $f$ given by the mid-latitude β-plane (C.2) centred on 30°N. Long Rossby waves are nearly
 non-dispersive, with speed $c_r = -\beta c_1^2/f^2$ (7.7): about 2.6 cm/s at 30°N.
 
-The run is two years long, because the eddy moves slowly. **This movie takes about half an hour in Colab
-(33 minutes on our stand-in).** The run cell prints a warning that the run is over the 5-minute budget;
-that is expected here. Start it and read on.
+The run is two years long, because the eddy moves slowly. **This movie takes about half an hour in
+Colab** (measured on a 2-core laptop standing in for Colab). The run cell prints a warning that the run
+is over the 5-minute budget; that is expected here. Start it and read on.
 
 **What do you expect?** After the gravity waves have left, which way does the geostrophic eddy move, and
 how far in the run? Does its southern edge move at the same speed as its northern edge?
@@ -350,7 +351,8 @@ west faster than its northern edge, and what shape does that give the eddy? Comp
 description (§7.1.5). As time goes on, a band of low sea level, and east of it a weaker high, form along
 the eddy's eastern edge: slower, dispersive Rossby waves, which the long waves leave behind. The colours
 stop at ±2 cm (`vmax`) so that these bands show; set `vmax = None` to see how weak they are next to the
-eddy. Set `coriolis = "f"` for Video 7.2a: does the eddy still move?
+eddy. Set `coriolis = "f"` for Video 7.2a: does the eddy still move? There the eddy stays put, so a short
+run shows it: set `days = 120` as well (the full two years would take another half hour).
 The 5-day frames are too far apart to show gravity waves: their periods are shorter than the inertial
 period, which is 18–38 hours between the walls. To see the book's southward-moving gravity-wave packet,
 rerun with `days, frame_days = 6, 0.125` (and `vmax = None`).

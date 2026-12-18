@@ -76,7 +76,8 @@ def test_show_embed_limit(case, monkeypatch):
     dom, run = case
     anim = sea_level_movie(run, dom)
     seen = {}
-    monkeypatch.setattr(anim, "to_jshtml", lambda: seen.setdefault("lim", mpl.rcParams["animation.embed_limit"]) and "<script>")
+    monkeypatch.setattr(anim, "to_jshtml",
+                        lambda: seen.setdefault("lim", mpl.rcParams["animation.embed_limit"]) and "<script>")
     before = mpl.rcParams["animation.embed_limit"]
     show(anim, embed_limit=123.0)
     assert seen["lim"] == 123.0
