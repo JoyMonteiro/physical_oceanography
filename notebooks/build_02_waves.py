@@ -27,18 +27,22 @@ gives c. No mixing (A = A′ = 0) and ν_h = 0 throughout, as in the captions.
 |       |                                                    | cells across at 0.25°); c/f = 9.4 cells. 20 d, |
 |       |                                                    | 6-h frames (front moves 0.5°/frame; ~7         |
 |       |                                                    | inertial periods of 2.9 d).                    |
-| 7.2b  | via 7.2a: as 7.1 but centre (60°E, 30°N), R = 10°, | basin 40–75°E × 18–42°N: θ₀ = 30°N mid-basin   |
-|       | f const at 30°N, open E and W (App. C); 7.2b:      | (App. C); walls 2° beyond the bump's rim; 10°  |
-|       | mid-latitude β-plane (C.2)                         | of room west of it (the drift is 5° in 120 d   |
-|       |                                                    | at 20°N, Eq. 7.7). Smooth sponge: the book's   |
-|       |                                                    | (C.3) on an open west side warns (it reflects  |
-|       |                                                    | 8% of a 45-d Rossby packet, gate 3). Grid      |
-|       |                                                    | 1/13°, the coarsest with c/|f| ≥ 3.1 cells at  |
-|       |                                                    | the 42°N wall (3.12) that divides L_d and the  |
-|       |                                                    | extents (0.1° would have 2.4 and warn). 120 d, |
-|       |                                                    | 2-d frames: the longest run under the 300-s    |
-|       |                                                    | stand-in budget with a margin (1495 × 312      |
-|       |                                                    | cells with the sponges, 5880 steps).           |
+| 7.2b  | via 7.2a: as 7.1 but centre (60°E, 30°N), R = 10°, | basin 15–80°E × 18–42°N: θ₀ = 30°N mid-basin   |
+|       | f const at 30°N, open E and W (App. C); 7.2b:      | (App. C); walls 2° beyond the bump's rim; 35°  |
+|       | mid-latitude β-plane (C.2)                         | of room west of it (the eddy's south-western   |
+|       |                                                    | tail reaches ~22°E in two years, Eq. 7.7) and  |
+|       |                                                    | 10° east for the eastern-edge waves. Smooth    |
+|       |                                                    | sponges: the book's (C.3) on an open west side |
+|       |                                                    | warns (it reflects 8% of a 45-d Rossby packet, |
+|       |                                                    | gate 3). Grid 1/13°, the coarsest with c/|f| ≥ |
+|       |                                                    | 3.1 cells at the 42°N wall (3.12) that divides |
+|       |                                                    | L_d and the extents (0.1° has 2.4 and warns).  |
+|       |                                                    | 730 d, 5-d frames: two years, which the f⁻²    |
+|       |                                                    | lean and the eastern-edge waves need (Joy,     |
+|       |                                                    | 2026-12-18: this movie may take long). 1885 ×  |
+|       |                                                    | 312 cells with the sponges, 35 770 steps;      |
+|       |                                                    | over the driver's budget, which it prints.     |
+|       |                                                    | vmax = 2 cm so the weak edge waves show.       |
 | 7.4a  | p₀/g = 10 cm, X = cos(πx′/Δx), x_m = 80°, Δx = 10°;| channel 40–140°E × 10–30°N (gate 5 set-up;     |
 |       | Y = e^{−(y − 10°)/R}, R = c₁/f = 105 km; u = p/c₁; | 100° wide, the book's 0.25° grid; 20° ≈ 21 R   |
 |       | f const at 10°N; cyclic                            | so the north wall plays no part). Grid 0.25°:  |
@@ -68,15 +72,15 @@ gives c. No mixing (A = A′ = 0) and ν_h = 0 throughout, as in the captions.
 |       |                                                    | caption's formula (inconsistent with 8.25).    |
 |       |                                                    | Grid 0.25° (gate 6 bars). 90 d, daily frames.  |
 
-All defaults raise no regime warnings (``Domain.regime_warnings``) and stay under the driver's
-cell-step budget. Grids against the Task 8 bars (tests/test_lcs_wave_gates.py in climt-fv): the
+All defaults raise no regime warnings (``Domain.regime_warnings``). All but 7.2b stay under the
+driver's cell-step budget; 7.2b runs two years by design and the driver's budget warning is expected. Grids against the Task 8 bars (tests/test_lcs_wave_gates.py in climt-fv): the
 bars are 1.5× the 0.25° errors, so 0.25° is the coarsest grid within them for 7.4a and the three
 equatorial movies; 7.1 uses the book's finer grid for its 1° bump, and 7.2b needs a finer grid
 because of its poleward wall.
 
 Stand-in Colab times (2 threads, 2× the wall time of the run and show cells): run
-``python scripts/standin_timing.py notebooks/build_02_waves.py <movie>``. Every default is under the
-300-s budget; 7.2b, the longest, is set by it.
+``python scripts/standin_timing.py notebooks/build_02_waves.py <movie>``. Every default except 7.2b is
+under the 300-s budget; 7.2b takes about half an hour (measured 33 min, the 7.2b prose says so).
 """
 
 from pathlib import Path
@@ -98,7 +102,7 @@ OUT = Path(__file__).resolve().parent / "02_waves.ipynb"
 # Run lengths and frame intervals (days) of each movie; see the table above.
 RUNS = {
     "7.1": (20, 0.25),
-    "7.2b": (120, 2.0),
+    "7.2b": (730, 5.0),
     "7.4a": (50, 0.5),
     "8.3a": (60, 1.0),
     "8.1a": (120, 1.0),
@@ -297,6 +301,10 @@ The bump now has $R = 10°$ and sits at (60°E, 30°N), with open eastern and we
 and $f$ given by the mid-latitude β-plane (C.2) centred on 30°N. Long Rossby waves are nearly
 non-dispersive, with speed $c_r = -\beta c_1^2/f^2$ (7.7): about 2.6 cm/s at 30°N.
 
+The run is two years long, because the eddy moves slowly. **This movie takes about half an hour in Colab
+(33 minutes on our stand-in).** The run cell prints a warning that the run is over the 5-minute budget;
+that is expected here. Start it and read on.
+
 **What do you expect?** After the gravity waves have left, which way does the geostrophic eddy move, and
 how far in the run? Does its southern edge move at the same speed as its northern edge?
 
@@ -315,10 +323,12 @@ c = MODE1.c           # mode speed cₙ (m/s)
 nu_h = 0.0            # horizontal viscosity ν_h (m²/s)
 res = 1 / 13          # grid step (degrees): resolves c/|f| at the northern wall (42°N)
 days, frame_days = {days}, {frame}   # run length and time between frames (days)
+vmax = 2.0            # colour range ±vmax (cm): the 10-cm core saturates so the weak waves on the eddy's
+                      # eastern edge show; None shows the full range
 """
 
 V72B_RUN = """
-domain72 = Domain(40, 75, 18, 42, res, coriolis, open_west=open_west, open_east=open_east, sponge=sponge)
+domain72 = Domain(15, 80, 18, 42, res, coriolis, open_west=open_west, open_east=open_east, sponge=sponge)
 mode72 = Mode(c, MODE1.H)
 f0 = 2 * OMEGA * math.sin(math.radians(30))
 beta0 = 2 * OMEGA * math.cos(math.radians(30)) / RE
@@ -331,18 +341,19 @@ run72 = run_movie(domain72, mode72, cosine_bump(domain72, mode72, 60, 30, R_deg)
 """
 
 V72B_SHOW = """
-show(sea_level_movie(run72, domain72, title="Video 7.2b: a large bump on the mid-latitude β-plane"))
+show(sea_level_movie(run72, domain72, vmax=vmax, title="Video 7.2b: a large bump on the mid-latitude β-plane"))
 """
 
 V72B_DIFFER = r"""
 **How does it differ?** Compare the drift with the printed speeds. Does the southern edge of the eddy move
 west faster than its northern edge, and what shape does that give the eddy? Compare it with the book's
-description (§7.1.5). Late in the book's run, oscillations appear on the eastern edge: slower, dispersive
-Rossby waves. To look for them, run longer (`days = 240`; the wait doubles and the notebook warns that the
-run exceeds the 5-minute budget). Set `coriolis = "f"` for Video 7.2a: does the eddy still move?
-The 2-day frames are too far apart to show gravity waves: their periods are shorter than the inertial
+description (§7.1.5). As time goes on, a band of low sea level, and east of it a weaker high, form along
+the eddy's eastern edge: slower, dispersive Rossby waves, which the long waves leave behind. The colours
+stop at ±2 cm (`vmax`) so that these bands show; set `vmax = None` to see how weak they are next to the
+eddy. Set `coriolis = "f"` for Video 7.2a: does the eddy still move?
+The 5-day frames are too far apart to show gravity waves: their periods are shorter than the inertial
 period, which is 18–38 hours between the walls. To see the book's southward-moving gravity-wave packet,
-rerun with `days, frame_days = 6, 0.125`.
+rerun with `days, frame_days = 6, 0.125` (and `vmax = None`).
 """
 
 # ----------------------------------------------------------------- Video 7.4a
