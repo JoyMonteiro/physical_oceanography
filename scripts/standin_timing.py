@@ -4,8 +4,8 @@
 
 Runs the movie's cells (imports, setup, knobs, run, show: ``timing_cells`` of the build script) in a
 fresh Python process limited to 2 threads, checks with ``ps`` that the process stays at or below 200%
-CPU, and prints the wall time of the run and show cells (JAX compilation and the movie's rendering
-included) and 2× that, the stand-in for Colab's free CPU (2 vCPUs; spec §9a.2). Pass ``--days D`` to
+CPU, and prints the wall time of the run and show cells, and of the check cell where the movie has one
+(JAX compilation and the movie's rendering included), and 2× that, the stand-in for Colab's free CPU (2 vCPUs; spec §9a.2). Pass ``--days D`` to
 override the movie's run length.
 
 The thread limit: the plan's ``OMP_NUM_THREADS=2`` and
@@ -178,7 +178,7 @@ def main():
     if proc.returncode != 0 or result is None:
         sys.exit(f"movie {args.movie} failed (exit {proc.returncode})")
     t = result["times"]
-    movie = t["run"] + t["show"]
+    movie = t["run"] + t["show"] + t.get("check", 0.0)   # a check cell, where the notebook has one
     # CPU use over 2-s windows from ps's cumulative CPU time; ps's own %cpu is a near-instantaneous
     # value that also sees the bursts between two throttle pauses, so it is printed but not checked.
     peaks, ps_peak = {}, 0.0
@@ -190,7 +190,8 @@ def main():
             peaks[label] = max(peaks.get(label, 0.0), rate)
     peak = max(peaks.values()) if peaks else None
     print(f"movie {args.movie}: imports+setup {t['imports'] + t['setup']:.1f} s, run {t['run']:.1f} s "
-          f"(compile included), show {t['show']:.1f} s, process {wall:.1f} s")
+          f"(compile included), show {t['show']:.1f} s"
+          + (f", check {t['check']:.1f} s" if "check" in t else "") + f", process {wall:.1f} s")
     # NPROC=2 sizes JAX's CPU thread pool and is what limits the run to two cores; the throttle is only
     # a guard that catches anything outside that pool. The CPU check below therefore mostly confirms
     # NPROC, and the paused time says how much the guard had to step in (it adds to the wall time).
@@ -206,7 +207,7 @@ def main():
               + ", ".join(f"{k} {v:.0f}%" for k, v in peaks.items()) + f"; ps %cpu peak {ps_peak:.0f}%")
         print(f"  CPU: peak {peak:.0f}% over {len(samples)} ps samples (limit {CPU_LIMIT:.0f}%)"
               f" -> {'OK' if peak <= CPU_LIMIT + 5 else 'OVER'}")
-    print(f"  stand-in Colab time 2 × (run + show) = {2 * movie:.0f} s "
+    print(f"  stand-in Colab time 2 × (run + show{' + check' if 'check' in t else ''}) = {2 * movie:.0f} s "
           f"({'under' if 2 * movie < 300 else 'OVER'} the 300 s budget)")
     if peak is not None and peak > CPU_LIMIT + 5:   # 5% for the throttle's granularity and ps's 0.01-s time
         sys.exit(1)
