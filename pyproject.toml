@@ -13,6 +13,15 @@ dependencies = [
     "climt-fv[jax] @ git+https://github.com/CliMT/climt-fv@v0.2.0",
 ]
 
+[project.optional-dependencies]
+notebook = ["ipython"]           # show() returns IPython HTML
+test = ["pytest", "ipython"]
+
+[tool.pytest.ini_options]
+# Tests build animations and inspect them without playing them; matplotlib warns when such an
+# animation is garbage-collected. That is expected here, so the warning is silenced in tests only.
+filterwarnings = ["ignore:Animation was deleted without rendering anything:UserWarning"]
+
 [tool.hatch.metadata]
 allow-direct-references = true
 

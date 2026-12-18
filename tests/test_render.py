@@ -2,9 +2,10 @@ import numpy as np
 import pytest
 from climt_fv.lcs.domain import Domain
 from climt_fv.lcs.driver import ModeRun
+from matplotlib.contour import ContourSet
 
 from lcs_movies import sea_level_movie, show
-from lcs_movies.render import velocity_at_centres
+from lcs_movies.render import arrow_vectors, velocity_at_centres
 
 
 @pytest.fixture
@@ -31,7 +32,7 @@ def test_three_frames(case):
 def test_sqrt_arrows_length(case):
     dom, run = case
     anim = sea_level_movie(run, dom, sqrt_arrows=True, arrow_every=1)
-    anim._func(2)
+    anim.set_frame(2)
     q = anim.quiver
     u, v = velocity_at_centres(run.frames[0]["u"][2], run.frames[0]["v"][2], dom)
     speed = np.hypot(u, v).ravel()
@@ -54,7 +55,7 @@ def test_arrow_scale_fixed(case, zero_first):
     q = anim.quiver
     scales = []
     for i in (0, 2):
-        anim._func(i)
+        anim.set_frame(i)
         q.figure.canvas.draw()
         scales.append(q.scale)
     assert np.isfinite(scales[0]) and scales[0] > 0
@@ -86,10 +87,9 @@ def test_arrows_drawn_above_shading(case):
     """The shading is redrawn every frame; the arrows must stay on top of it."""
     dom, run = case
     anim = sea_level_movie(run, dom, arrow_every=1)
-    anim._func(2)
+    anim.set_frame(2)
     ax = anim.quiver.axes
-    shading = [a for a in ax.get_children() if a is not anim.quiver and a.__class__.__name__ in
-               ("QuadContourSet", "ContourSet", "PathCollection")]
+    shading = [a for a in ax.get_children() if isinstance(a, ContourSet)]
     assert shading
     assert all(anim.quiver.get_zorder() > a.get_zorder() for a in shading)
 
@@ -112,6 +112,50 @@ def test_figure_height_follows_domain(case):
     frames = {"p": np.zeros((2, ny, nx), np.float32), "d": np.zeros((2, ny, nx), np.float32),
               "u": np.zeros((2, ny, nx + 1), np.float32), "v": np.zeros((2, ny + 1, nx), np.float32)}
     run_w = ModeRun(t=86400.0 * np.arange(1, 3), frames=[frames], dt=[600.0], steps_per_frame=[144])
-    h_square = sea_level_movie(run, dom)._fig.get_figheight()
-    h_wide = sea_level_movie(run_w, wide)._fig.get_figheight()
+    h_square = sea_level_movie(run, dom).figure.get_figheight()
+    h_wide = sea_level_movie(run_w, wide).figure.get_figheight()
     assert h_wide < h_square
+
+
+def test_velocity_at_centres_periodic():
+    """Cyclic in x: u has nx faces and the last centre averages the last face with the first."""
+    dom = Domain(lon_w=0.0, lon_e=4.0, lat_s=-2.0, lat_n=2.0, res=1.0, coriolis="equatorial", periodic_x=True)
+    u = np.tile(np.array([1.0, 2.0, 3.0, 4.0]), (dom.ny, 1))          # (ny, nx) faces
+    v = np.arange((dom.ny + 1) * 4, dtype=float).reshape(dom.ny + 1, 4)
+    uc, vc = velocity_at_centres(u, v, dom)
+    np.testing.assert_allclose(uc[0], [1.5, 2.5, 3.5, 2.5])
+    np.testing.assert_allclose(vc, 0.5 * (v[:-1] + v[1:]))
+
+
+def test_plain_arrow_length_is_speed(case):
+    """Without sqrt_arrows the arrow components are the velocity itself, drawn on the run-wide scale."""
+    dom, run = case
+    anim = sea_level_movie(run, dom, arrow_every=1)
+    anim.set_frame(1)
+    u, v = velocity_at_centres(run.frames[0]["u"][1], run.frames[0]["v"][1], dom)
+    np.testing.assert_allclose(anim.quiver.U, u.ravel(), rtol=1e-5)
+    np.testing.assert_allclose(anim.quiver.V, v.ravel(), rtol=1e-5)
+    au, av = arrow_vectors(u, v)
+    assert au is u and av is v
+
+
+def test_wind_key_follows_tau0(case):
+    dom, run = case
+    anim = sea_level_movie(run, dom, winds=(dom.wind("x", tau0=0.25, lat_m=0.0, dlat=10.0),))
+    from matplotlib.quiver import QuiverKey
+    labels = [k.text.get_text() for k in anim.figure.axes[0].get_children() if isinstance(k, QuiverKey)]
+    assert any("0.25 N m⁻²" in t for t in labels)
+
+
+def test_wind_patch_missed_by_sampling_draws_cleanly():
+    """A wind patch narrower than the arrow spacing gives all-zero wind arrows; the key must still draw."""
+    import warnings
+    dom = Domain(lon_w=0.0, lon_e=180.0, lat_s=-20.0, lat_n=20.0, res=1.0, coriolis="equatorial")
+    ny, nx = dom.ny, dom.nx_interior
+    frames = {"p": np.zeros((2, ny, nx), np.float32), "d": np.zeros((2, ny, nx), np.float32),
+              "u": np.zeros((2, ny, nx + 1), np.float32), "v": np.zeros((2, ny + 1, nx), np.float32)}
+    run = ModeRun(t=86400.0 * np.arange(1, 3), frames=[frames], dt=[600.0], steps_per_frame=[144])
+    anim = sea_level_movie(run, dom, winds=(dom.wind("x", lat_m=0.0, dlat=10.0),))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        anim.figure.canvas.draw()

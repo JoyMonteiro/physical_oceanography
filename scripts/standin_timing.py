@@ -70,7 +70,6 @@ def throttle(proc, limit, stop, stats):
         cpu = ct.user + ct.system
         tokens = min(tokens + limit * (now - last), limit * BURST) - (cpu - cpu_last)
         last, cpu_last = now, cpu
-        stats["cpu"] = cpu
         if tokens < 0:
             pause = -tokens / limit
             try:
@@ -96,10 +95,16 @@ def ps_sample(pid):
     out = subprocess.run(["ps", "-o", "%cpu=,time=", "-p", str(pid)], capture_output=True, text=True).stdout.split()
     if len(out) != 2:
         return None
+    return float(out[0]), ps_seconds(out[1])
+
+
+def ps_seconds(text):
+    """Seconds in ps's ``[[dd-]hh:]mm:ss.ss`` time format."""
+    days, _, clock = text.rpartition("-")
     secs = 0.0
-    for part in out[1].replace("-", ":").split(":"):
+    for part in clock.split(":"):
         secs = 60 * secs + float(part)
-    return float(out[0]), secs
+    return secs + 86400 * float(days or 0)
 
 
 def main():
@@ -145,10 +150,16 @@ def main():
         if not args.no_throttle:
             gov = threading.Thread(target=throttle, args=(proc, CPU_LIMIT / 100, stop, stats), daemon=True)
             gov.start()
+        watched = psutil.Process(proc.pid)
         while proc.poll() is None:
             smp = ps_sample(proc.pid)
             if smp is not None:
                 samples.append((current[0], time.perf_counter(), *smp))
+            try:   # measured here, so it is right with or without the throttle
+                ct = watched.cpu_times()
+                stats["cpu"] = ct.user + ct.system
+            except psutil.NoSuchProcess:
+                pass
             time.sleep(0.5)
         stop.set()
         th.join()
@@ -177,19 +188,27 @@ def main():
         if j is not None:
             rate = 100 * (samples[j][3] - cpu) / (samples[j][1] - ts)
             peaks[label] = max(peaks.get(label, 0.0), rate)
-    peak = max(peaks.values()) if peaks else float("nan")
+    peak = max(peaks.values()) if peaks else None
     print(f"movie {args.movie}: imports+setup {t['imports'] + t['setup']:.1f} s, run {t['run']:.1f} s "
           f"(compile included), show {t['show']:.1f} s, process {wall:.1f} s")
-    print(f"  throttle: {'off' if args.no_throttle else 'on'}; process CPU time {stats['cpu']:.1f} s "
-          f"(mean {100 * stats['cpu'] / wall:.0f}%), paused {stats['paused']:.1f} s")
+    # NPROC=2 sizes JAX's CPU thread pool and is what limits the run to two cores; the throttle is only
+    # a guard that catches anything outside that pool. The CPU check below therefore mostly confirms
+    # NPROC, and the paused time says how much the guard had to step in (it adds to the wall time).
+    guard = "off" if args.no_throttle else f"on, paused the process {stats['paused']:.1f} s " \
+        f"({100 * stats['paused'] / wall:.0f}% of the wall time)"
+    print(f"  CPU limited by NPROC={ENV['NPROC']} (JAX's CPU pool); 200% throttle guard {guard}")
+    print(f"  process CPU time {stats['cpu']:.1f} s (mean {100 * stats['cpu'] / wall:.0f}% of one core)")
     print(f"  embedded movie HTML: {result['html_bytes'] / 1e6:.1f} MB")
-    print("  CPU over 2-s windows (ps cumulative time), peak by cell: "
-          + ", ".join(f"{k} {v:.0f}%" for k, v in peaks.items()) + f"; ps %cpu peak {ps_peak:.0f}%")
-    print(f"  CPU: peak {peak:.0f}% over {len(samples)} ps samples (limit {CPU_LIMIT:.0f}%)"
-          f" -> {'OK' if peak <= CPU_LIMIT + 5 else 'OVER'}")
+    if peak is None:
+        print(f"  CPU: too short to check ({len(samples)} ps samples, no 2-s window)")
+    else:
+        print("  CPU over 2-s windows (ps cumulative time), peak by cell: "
+              + ", ".join(f"{k} {v:.0f}%" for k, v in peaks.items()) + f"; ps %cpu peak {ps_peak:.0f}%")
+        print(f"  CPU: peak {peak:.0f}% over {len(samples)} ps samples (limit {CPU_LIMIT:.0f}%)"
+              f" -> {'OK' if peak <= CPU_LIMIT + 5 else 'OVER'}")
     print(f"  stand-in Colab time 2 × (run + show) = {2 * movie:.0f} s "
           f"({'under' if 2 * movie < 300 else 'OVER'} the 300 s budget)")
-    if peak > CPU_LIMIT + 5:   # 5% for the throttle's 20-ms granularity and ps's 0.01-s time resolution
+    if peak is not None and peak > CPU_LIMIT + 5:   # 5% for the throttle's granularity and ps's 0.01-s time
         sys.exit(1)
 
 

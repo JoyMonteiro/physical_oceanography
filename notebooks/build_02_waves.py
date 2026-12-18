@@ -44,15 +44,18 @@ gives c. No mixing (A = A′ = 0) and ν_h = 0 throughout, as in the captions.
 |       | f const at 10°N; cyclic                            | so the north wall plays no part). Grid 0.25°:  |
 |       |                                                    | 3.8 cells per c/f, gate 5 bars. 50 d (one lap  |
 |       |                                                    | is 100°/(2.06°/d) = 48.6 d), 12-h frames.      |
-| 8.3a  | p₀/g = 10.2 cm, x_m = 60°, Δx = 20°, Y = e^{−η²/2},| channel 20–120°E × 20°S–20°N: the 8.3b text    |
-|       | η = y/R₀, R₀ = 351 km; u = p/c₁; equatorial β;     | has the Kelvin packet leave the video's east   |
-|       | cyclic                                             | edge by the end of January and the Rossby      |
-|       |                                                    | packet (c/3) its west edge near the end of     |
-|       |                                                    | February: edges near 118°E and 21°E if the     |
-|       |                                                    | video's clock starts on 1 January (inferred).  |
-|       |                                                    | R₀ = 340 km in the model (351 km would need    |
-|       |                                                    | c = 2.81 m s⁻¹). Grid 0.25° (12.2 cells per    |
-|       |                                                    | R₀, gate 5 bars). 60 d, daily frames.          |
+| 8.3a  | p₀/g = 10.2 cm, x_m = 60°, Δx = 20°, Y = e^{−η²/2},| cyclic channel 10°W–210°E × 20°S–20°N, wider   |
+|       | η = y/R₀, R₀ = 351 km; u = p/c₁; equatorial β;     | than the book's video window, so that in 60 d  |
+|       | cyclic                                             | neither the Kelvin packet (leading edge 194°E) |
+|       |                                                    | nor the 8.3b Rossby packet (c/3, leading edge  |
+|       |                                                    | 9°E) wraps; only 8.3b's weak gravity waves do. |
+|       |                                                    | The window, ~20–120°E, is inferred from the    |
+|       |                                                    | 8.3b text (Kelvin packet leaves the east edge  |
+|       |                                                    | by the end of January, Rossby packet the west  |
+|       |                                                    | edge near the end of February, if the clock    |
+|       |                                                    | starts on 1 January). R₀ = 340 km in the model |
+|       |                                                    | (351 km would need c = 2.81 m s⁻¹). Grid 0.25° |
+|       |                                                    | (12.2 cells per R₀, gate 5 bars). 60 d, daily. |
 | 8.1a  | j = 1 Rossby (8.12), P = 45 d, k = k⁽¹⁾ (15.3b),   | cyclic 0–180°E × 20°S–20°N: the 100° packet    |
 |       | x_m = 90°, Δx = 100°, c = 2.64 m s⁻¹, p₀/g = 10 cm;| with 40° of open water each side. Grid 0.25°   |
 |       | equatorial β; cyclic                               | (gate 6 bars). 120 d (c_g = −0.42°/d: the      |
@@ -71,9 +74,9 @@ bars are 1.5× the 0.25° errors, so 0.25° is the coarsest grid within them for
 equatorial movies; 7.1 uses the book's finer grid for its 1° bump, and 7.2b needs a finer grid
 because of its poleward wall.
 
-Stand-in Colab times (``scripts/standin_timing.py``: 2 threads, 2× wall time of the run and show
-cells, compilation and rendering included; 2026-12-18, M3 Pro with other jobs running):
-7.1 25 s, 7.2b 254 s, 7.4a 22 s, 8.3a 20 s, 8.1a 44 s, 8.2a 34 s.
+Stand-in Colab times (2 threads, 2× the wall time of the run and show cells): run
+``python scripts/standin_timing.py notebooks/build_02_waves.py <movie>``. Every default is under the
+300-s budget; 7.2b, the longest, is set by it.
 """
 
 from pathlib import Path
@@ -145,26 +148,46 @@ be within the measured error bars of the model's validation tests.
 
 INSTALL = f"""
 #@title Install climt-fv and lcs-movies (Colab) {{ display-mode: "form" }}
-try:
-    import climt_fv.lcs, lcs_movies  # already installed (or on PYTHONPATH): nothing to do
-except ImportError:
+import importlib.util
+
+if not all(importlib.util.find_spec(m) for m in ("climt_fv", "lcs_movies")):  # else already installed
     %pip install -q "{CLIMT_FV_INSTALL}" "{LCS_MOVIES_INSTALL}"
 """
 
 IMPORTS = """
-import os
-os.environ.setdefault("JAX_PLATFORMS", "cpu")  # the model runs on the CPU in 64-bit floats
-
-import jax
-jax.config.update("jax_enable_x64", True)
 import math
+import os
 import time
+
 import numpy as np
 
-from climt_fv.lcs import (MODE1, BETA_EQ, OMEGA, RE, Mode, Domain, ModeRun, run_mode, estimate, book_frame,
-                          cosine_bump, coastal_kelvin, equatorial_kelvin, rossby_packet, yanai_packet,
-                          k_of_omega, yanai_k, group_velocity)
-from lcs_movies import sea_level_movie, show
+os.environ.setdefault("JAX_PLATFORMS", "cpu")  # the model runs on the CPU in 64-bit floats
+import jax  # noqa: E402  (after JAX_PLATFORMS is set)
+
+jax.config.update("jax_enable_x64", True)
+
+from climt_fv.lcs import (  # noqa: E402
+    BETA_EQ,
+    MODE1,
+    OMEGA,
+    RE,
+    Domain,
+    Mode,
+    ModeRun,
+    book_frame,
+    coastal_kelvin,
+    cosine_bump,
+    equatorial_kelvin,
+    estimate,
+    group_velocity,
+    k_of_omega,
+    rossby_packet,
+    run_mode,
+    yanai_k,
+    yanai_packet,
+)
+
+from lcs_movies import sea_level_movie, show  # noqa: E402
 
 print(MODE1)  # mode 1 of Table 5.1: c (m/s), H (m), no mixing
 """
@@ -220,7 +243,8 @@ open_west = open_east = False   # closed basin, as in the book
 sponge = "smooth"     # damper on an open side: "smooth" or "book" (C.3)
 c = MODE1.c           # mode speed cₙ (m/s); try a higher mode, e.g. c₂ = 1.67
 nu_h = 0.0            # horizontal viscosity ν_h (m²/s)
-res = 0.1             # grid step (degrees); 0.1° is the book's grid for this basin
+res = 0.1             # grid step (degrees); 0.1° is the book's grid for this basin. At 0.25° the 1° bump is
+                      # 8 cells across and d is 17–26% off a 0.05° run on days 1–3, with no warning
 days, frame_days = {days}, {frame}   # run length and time between frames (days)
 """
 
@@ -356,7 +380,9 @@ V83A_EXPECT = r"""
 
 On the equatorial β-plane $f = \beta y$ a Kelvin packet (8.31) is $p = p_0 X(x) e^{-\eta^2/2}$, $u = p/c_1$,
 $v = 0$, with $\eta = y/R_0$ and the equatorial radius $R_0 = (c_1/\beta)^{1/2}$; here $p_0/g = 10.2$ cm,
-$\Delta x = 20°$ at 60°E, in a cyclic channel.
+$\Delta x = 20°$ at 60°E, in a cyclic channel 10°W–210°E. The book's video shows about 20–120°E; the
+channel here is wider so that neither the Kelvin packet nor (with `with_u = False`) the Rossby packet
+wraps around in 60 days. Only the fast, weak gravity waves of Video 8.3b do (a few mm, from about day 30).
 
 **What do you expect?** Which way does it go, how fast, and how wide is it across the equator?
 """
@@ -372,7 +398,7 @@ days, frame_days = {days}, {frame}   # run length and time between frames (days)
 """
 
 V83A_RUN = """
-domain83 = Domain(20, 120, -20, 20, res, "equatorial", periodic_x=True)
+domain83 = Domain(-10, 210, -20, 20, res, "equatorial", periodic_x=True)
 mode83 = Mode(c, MODE1.H)
 print(f"R₀ = (c/β)^½ = {math.sqrt(c / BETA_EQ) / 1e3:.0f} km = {math.sqrt(c / BETA_EQ) / 1e3 / KM_PER_DEG:.1f}°; "
       f"c = {c * DAY / 1e3 / KM_PER_DEG:.2f}°/day")

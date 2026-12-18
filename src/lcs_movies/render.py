@@ -54,7 +54,11 @@ def _wind_arrows(domain, winds, every):
 
 def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
                     sqrt_arrows=False, vmax=None, winds=(), title=""):
-    """A FuncAnimation of sea level d (cm) of mode ``mode_index`` of ``run``."""
+    """A FuncAnimation of sea level d (cm) of mode ``mode_index`` of ``run``.
+
+    Besides the FuncAnimation interface it carries ``figure``, ``set_frame(i)``
+    (draw frame i, as the player does), ``quiver`` (the current arrows, or
+    None) and ``levels`` (the colour levels, cm)."""
     fr = run.frames[mode_index]
     d_cm = 100.0 * np.asarray(fr["d"], dtype=np.float64)
     n = d_cm.shape[0]
@@ -82,9 +86,14 @@ def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
                   bbox=dict(facecolor="white", alpha=0.8, edgecolor="none"))
 
     if winds:
-        wl, wp, tx, ty = _wind_arrows(domain, winds, max(1, 2 * arrow_every))
-        wq = ax.quiver(wl, wp, tx, ty, color="tab:green", alpha=0.6, width=0.004, zorder=2)
-        ax.quiverkey(wq, 0.85, 1.03, 0.1, "wind 0.1 N m⁻²", labelpos="W", color="tab:green")
+        w_every = max(1, 2 * arrow_every)
+        wl, wp, tx, ty = _wind_arrows(domain, winds, w_every)
+        tau_key = max(abs(w.tau0) for w in winds) or 1.0   # the key shows the strongest wind's τ₀
+        # A fixed scale (τ₀ spans one wind-arrow spacing): matplotlib's autoscale divides by zero
+        # when the sparse sample misses a narrow wind patch.
+        wq = ax.quiver(wl, wp, tx, ty, color="tab:green", alpha=0.6, width=0.004, zorder=2,
+                       angles="xy", scale_units="xy", scale=tau_key / (w_every * domain.res))
+        ax.quiverkey(wq, 0.85, 1.03, tau_key, f"wind {tau_key:g} N m⁻²", labelpos="W", color="tab:green")
 
     quiver = None
     if arrows:
@@ -116,6 +125,8 @@ def sea_level_movie(run, domain, *, mode_index=0, arrows=True, arrow_every=None,
 
     update(0)
     anim = FuncAnimation(fig, update, frames=n, interval=150, blit=False)
+    anim.figure = fig
+    anim.set_frame = update
     anim.quiver = quiver
     anim.levels = levels
     plt.close(fig)
@@ -128,8 +139,8 @@ def show(anim, embed_limit=200.0):
     ``embed_limit`` (MB) replaces matplotlib's 20 MB default, which silently
     truncates the player for real runs; 200 MB covers the rendered output of
     runs within the driver's 1 GB frame budget. It is set only for this call."""
-    from IPython.display import HTML
     import matplotlib as mpl
+    from IPython.display import HTML
 
     with mpl.rc_context({"animation.embed_limit": embed_limit}):
         return HTML(anim.to_jshtml())
