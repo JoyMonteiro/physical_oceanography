@@ -21,6 +21,8 @@ test = ["pytest", "ipython"]
 # Tests build animations and inspect them without playing them; matplotlib warns when such an
 # animation is garbage-collected. That is expected here, so the warning is silenced in tests only.
 filterwarnings = ["ignore:Animation was deleted without rendering anything:UserWarning"]
+pythonpath = ["notebooks", "scripts"]
+markers = ["slow: takes more than a few seconds"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
