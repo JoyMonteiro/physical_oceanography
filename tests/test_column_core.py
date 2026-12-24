@@ -126,12 +126,19 @@ def test_start_month_and_interpolation(lat, first_day, month):
     np.testing.assert_allclose(forcing.stress, 0.2)
 
 
-def test_heat_budget_closes():
+def test_heat_budget_closes(monkeypatch):
+    content = []  # temperature summed over the column after every step
+
+    def watched(T, S, *args):
+        RULES["energy"](T, S, *args)
+        content.append(T.sum())
+
+    monkeypatch.setitem(RULES, "watched", watched)
     place = make_place()
     forcing = make_forcing(place, heat=1.5)
-    run = run_column(place, forcing, "energy")
+    run_column(place, forcing, "watched")
     year = 8766
-    change = RHO0 * CP * 5.0 * (run.T[-1].sum() - run.T[-1 - year].sum())
+    change = RHO0 * CP * 5.0 * (content[-1] - content[-1 - year])
     flux = np.abs(forcing.heating[-year:]).sum() * forcing.dt
     assert abs(change) < 1e-6 * flux
 
@@ -141,7 +148,8 @@ def test_run_shapes_and_monthly_depth():
     forcing = make_forcing(place, years=2)
     run = run_column(place, forcing, "energy")
     assert run.depth[0] == 2.5 and run.depth[-1] == 897.5
-    assert run.T.shape == run.S.shape == (len(forcing.day), len(run.depth))
+    assert run.T.shape == run.S.shape == (366, len(run.depth))
+    np.testing.assert_array_equal(run.profile_day, forcing.day[-1 - 365 * 24::24])
     np.testing.assert_array_equal(run.day, forcing.day)
     assert run.mld.shape == run.day.shape
     last = slice(-8766, None)
@@ -276,3 +284,107 @@ def test_words_kept_for_the_second_rule():
     text = re.sub(r"# --- visible: pwp ---.*?# --- end visible ---", "", text, flags=re.S)
     assert not re.findall("rotation|coriolis|shear|richardson", text, flags=re.I)
     assert "# --- visible: energy ---" in text and "# --- end visible ---" in text
+
+
+def test_stored_profiles_are_those_of_their_day(monkeypatch):
+    def count(T, S, state, *args):
+        state["step"] = state.get("step", -1) + 1
+        S[:] = state["step"]
+
+    monkeypatch.setitem(RULES, "count", count)
+    place = make_place()
+    run = run_column(place, make_forcing(place, years=2), "count")
+    np.testing.assert_array_equal(run.S[:, 0], np.arange(17531 - 365 * 24, 17532, 24))
+
+
+def test_heating_and_cooling_reach_the_right_layers(monkeypatch):
+    seen = []
+    monkeypatch.setitem(RULES, "nothing", lambda T, *args: seen.append(T.copy()))
+    place = make_place(T=[10] * 5)
+    # 200 W/m2 of warming, then 100 W/m2 of cooling: the mean, 50 W/m2, is taken back
+    # by the source
+    forcing = Forcing(np.array([0.0, 1.0]), np.array([200.0, -100.0]),
+                      np.zeros(2, complex), 3600.0)
+    run_column(place, forcing, "nothing")
+
+    kelvin = 3600.0 / (1026.0 * 3990.0 * 5.0)  # per W/m2 put into one 5 m layer
+    top = 5.0 * np.arange(180)
+    sunlight = (np.exp(-top / 15.0) - np.exp(-(top + 5.0) / 15.0)) / (1 - np.exp(-60.0))
+    source = np.where(top < 300.0, -50.0 / 60, 0.0)
+    surface = np.zeros(180)
+    surface[0] = 1.0
+    np.testing.assert_allclose(seen[0] - 10.0, kelvin * (200.0 * sunlight + source),
+                               rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(seen[1] - seen[0], kelvin * (-100.0 * surface + source),
+                               rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize("dt", [3600.0, 600.0])
+def test_energy_rule_supplies_the_wind_energy(dt):
+    T, S = stable_column()
+    expected_T, expected_S = T.copy(), S.copy()
+    stir(expected_T, expected_S, 5.0, 0.2 * 1026 * (1.0 / 1026) ** 1.5 * dt)
+    assert not np.array_equal(expected_T, T)
+    RULES["energy"](T, S, {}, 5.0, dt, 0.6 + 0.8j, 45.0, 0.2)
+    np.testing.assert_allclose(T, expected_T, rtol=1e-12)
+    np.testing.assert_allclose(S, expected_S, rtol=1e-12)
+
+
+def test_default_stirring_constant(monkeypatch):
+    seen = []
+    monkeypatch.setitem(RULES, "spy", lambda *args: seen.append(args[-1]))
+    place = make_place()
+    run_column(place, make_forcing(place, years=1, dt=86400.0), "spy")
+    assert set(seen) == {0.2}
+
+
+def test_storms_have_unit_variance_and_two_day_memory():
+    place = make_place()
+    forcing = make_forcing(place, years=20)
+    x = (forcing.stress / 0.1 - 1) / 1.34
+    variance = np.mean(np.abs(x) ** 2)
+    assert variance == pytest.approx(1.0, abs=0.05)
+    later = np.mean(x[48:] * np.conj(x[:-48])).real / variance  # 48 hourly steps
+    assert later == pytest.approx(np.exp(-1), abs=0.05)
+
+
+def test_mixed_layer_depth_on_a_known_profile(monkeypatch):
+    monkeypatch.setitem(RULES, "nothing", lambda *args: None)
+    depth = 5.0 * np.arange(20) + 2.5
+    # density relative to the second layer, kg/m3
+    rho = np.r_[-0.02, 0.0, np.full(3, 0.029), np.full(15, 0.031)]
+    place = make_place()
+    place.depth, place.T, place.S = depth, np.full(20, 10.0), 35 + rho / 0.77
+    still = Forcing(np.array([0.0]), np.zeros(1), np.zeros(1, complex), 86400.0)
+    run = run_column(place, still, "nothing", bottom=100.0)
+    assert run.mld[0] == 27.5
+
+
+def test_every_month_of_monthly_depth(monkeypatch):
+    place = make_place()
+    forcing = make_forcing(place, years=1, dt=86400.0)
+    month = [int((day % 365.25) // (365.25 / 12)) for day in forcing.day]
+
+    def set_depth(T, S, state, *args):
+        k = state["step"] = state.get("step", -1) + 1
+        T[:], S[:] = 10.0, 35.0
+        S[2 + month[k]:] = 36.0  # January ends at layer 2, February at layer 3, ...
+
+    monkeypatch.setitem(RULES, "months", set_depth)
+    run = run_column(place, forcing, "months")
+    np.testing.assert_allclose(run.monthly_mld, 5.0 * np.arange(2, 14) + 2.5)
+
+
+@pytest.mark.parametrize("mixing", [0.0, -1e-4])
+def test_deep_needs_mixing(mixing):
+    with pytest.raises(ValueError, match="positive"):
+        deep_steady(10.0, 2.0, 1.0, mixing)
+
+
+def test_marker_lines_stand_alone():
+    marks = [line for line in CORE.read_text().splitlines()
+             if "# --- " in line]
+    assert marks and len(marks) % 2 == 0
+    for opening, closing in zip(marks[::2], marks[1::2]):
+        assert re.fullmatch(r"# --- visible: \w+ ---", opening)
+        assert closing == "# --- end visible ---"

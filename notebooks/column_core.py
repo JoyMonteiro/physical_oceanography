@@ -2,9 +2,9 @@
 
 The column is a stack of layers of equal thickness, numbered from the surface down, with a
 temperature T (degC) and a salinity S in each. Depth is positive downward, in metres. The
-notebook build scripts paste this file into the notebooks: each section between
-``# --- visible: <rule> ---`` and ``# --- end visible ---`` in a cell students read, the rest
-in a collapsed cell that runs first.
+notebook build scripts paste this file into the notebooks: each section marked as visible, from
+its opening marker line to its closing one, goes in a cell students read, and the rest goes in a
+collapsed cell that runs first.
 """
 
 from dataclasses import dataclass
@@ -48,10 +48,14 @@ def stir(T, S, dz, energy):
 
     Returns the number of fully mixed layers.
     """
+    # Tm, Sm: temperature and salinity of the mixed layer so far (the top n layers together).
+    # rho: density of each layer on entry; layers below the mixed layer still have it.
     n, Tm, Sm, rho = 1, T[0], S[0], density(T, S)
     while n < len(T):
         cost = 0.5 * G * (rho[n] - density(Tm, Sm)) * dz * n * dz   # J/m² to lift the next layer
         if cost > energy:                                           # can only mix part of it
+            # Mixing completely moves layer n by n / (n + 1) of its difference from the
+            # mixed layer (one layer shares with n); we can pay for energy / cost of that.
             part = energy / cost * n / (n + 1)
             dT, dS = part * (T[n] - Tm), part * (S[n] - Sm)
             T[n] -= dT
@@ -68,6 +72,7 @@ def stir(T, S, dz, energy):
 
 def energy_step(T, S, state, dz, dt, stress, lat, stir_const):
     """One time step: the wind supplies energy, and stir() spends it."""
+    # state and lat are not used here: every rule is called with the same arguments.
     friction_speed = (abs(stress) / RHO0) ** 0.5            # m/s
     energy = stir_const * RHO0 * friction_speed ** 3 * dt   # J/m2
     stir(T, S, dz, energy)
@@ -108,8 +113,9 @@ class Forcing:
 class Run:
     day: np.ndarray          # days since 1 January of the first year
     mld: np.ndarray          # mixed-layer depth at each step, m
-    T: np.ndarray            # temperature, (step, layer)
-    S: np.ndarray            # salinity, (step, layer)
+    profile_day: np.ndarray  # days of the stored profiles: once a day over the last year
+    T: np.ndarray            # temperature, (profile_day, layer)
+    S: np.ndarray            # salinity, (profile_day, layer)
     depth: np.ndarray        # depths of the layer centres, m
     monthly_mld: np.ndarray  # mean depth by month over the last year, January first, m
     hit_floor: bool          # True if the mixed layer ever reached the bottom
@@ -182,6 +188,10 @@ def run_column(profile, forcing, rule, *, fresh_lid=0.0, salinity=None,
     value at all depths). ``fresh_lid`` (0 to 2) is then taken off the salinity of the top
     100 m. The mean heating of the last year is removed by a steady source in the top 300 m,
     which stands in for the heat carried by currents.
+
+    Returns a Run. ``day`` and ``mld`` have one value per time step. ``T`` and ``S`` have shape
+    (number of days, number of layers): one profile a day over the last year, the last of them
+    at the end of the run, on the days in ``profile_day``.
     """
     if rule not in RULES:
         raise ValueError(f"unknown rule {rule!r}; choose from: {', '.join(sorted(RULES))}")
@@ -209,13 +219,18 @@ def run_column(profile, forcing, rule, *, fresh_lid=0.0, salinity=None,
 
     steps = len(forcing.day)
     year = min(steps, int(round(YEAR * 86400 / forcing.dt)))
+    # Where the place gains heat over the year, this source is negative: it cools the top
+    # 300 m evenly, which can leave a small kink in the profile at 300 m.
     source = -forcing.heating[-year:].mean()
     warming = forcing.dt / (RHO0 * CP * dz)  # K per W/m2 put into one layer
 
     state = {}
     mld = np.empty(steps)
-    all_T = np.empty((steps, len(depth)))
-    all_S = np.empty((steps, len(depth)))
+    per_day = max(1, int(round(86400 / forcing.dt)))
+    stored = np.arange(steps - 1, steps - year - 1, -per_day)[::-1]  # steps kept as profiles
+    daily_T = np.empty((len(stored), len(depth)))
+    daily_S = np.empty((len(stored), len(depth)))
+    row = 0
     hit_floor = False
     for k in range(steps):
         heating = forcing.heating[k]
@@ -224,7 +239,9 @@ def run_column(profile, forcing, rule, *, fresh_lid=0.0, salinity=None,
         step(T, S, state, dz, forcing.dt, forcing.stress[k], profile.lat, stir_const)
         mld[k], floor = _mixed_layer_depth(T, S, depth, bottom)
         hit_floor = hit_floor or floor
-        all_T[k], all_S[k] = T, S
+        if row < len(stored) and k == stored[row]:
+            daily_T[row], daily_S[row] = T, S
+            row += 1
     if hit_floor:
         print("The mixed layer reached the bottom of the column: do not trust its depth.")
 
@@ -233,7 +250,8 @@ def run_column(profile, forcing, rule, *, fresh_lid=0.0, salinity=None,
     monthly_mld = np.array(
         [last[month == m].mean() if np.any(month == m) else np.nan for m in range(12)]
     )
-    return Run(forcing.day, mld, all_T, all_S, depth, monthly_mld, hit_floor)
+    return Run(forcing.day, mld, forcing.day[stored], daily_T, daily_S, depth,
+               monthly_mld, hit_floor)
 
 
 def deep_steady(T_top, T_bottom, upwelling, mixing, top=1000.0, bottom=4000.0, n=301):
@@ -241,6 +259,8 @@ def deep_steady(T_top, T_bottom, upwelling, mixing, top=1000.0, bottom=4000.0, n
 
     ``upwelling`` is in cm/day and ``mixing`` (the diffusivity) in m2/s. Returns depth and T.
     """
+    if not mixing > 0:
+        raise ValueError(f"mixing must be a positive diffusivity in m2/s, not {mixing}")
     depth = np.linspace(top, bottom, n)
     w = upwelling / 100 / 86400  # m/s
     if w == 0:
