@@ -12,6 +12,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import build_08_column_energy_budget as build_08
+import build_09_column_pwp as build_09
 import column_core
 import matplotlib.pyplot as plt
 import nbformat
@@ -32,7 +33,10 @@ from nbclient import NotebookClient
 ROOT = Path(__file__).resolve().parents[1]
 WOCE_SITES = ROOT / "data" / "woce_sites.nc"
 FORCING = ROOT / "data" / "forcing_2011.nc"
-NOTEBOOK_08 = ROOT / "notebooks" / "08_column_energy_budget.ipynb"
+NOTEBOOKS = {
+    build_08: ROOT / "notebooks" / "08_column_energy_budget.ipynb",
+    build_09: ROOT / "notebooks" / "09_column_pwp.ipynb",
+}
 PLACES = ["North Atlantic", "North Pacific", "Arabian Sea", "Bay of Bengal", "Southeast Pacific",
           "South of Indian Ocean"]
 UPLOAD = "Upload forcing_2011.nc (your teacher will share it), then run this cell again."
@@ -110,13 +114,15 @@ def set_knobs(source, **knobs):
 # ----------------------------------------------------------------- the file
 
 
-def test_committed_notebook_is_the_built_one():
-    built = nbformat.writes(build_08.build())
-    assert NOTEBOOK_08.read_text() == built + "\n" * (not built.endswith("\n"))
+@pytest.mark.parametrize("build,path", NOTEBOOKS.items(), ids=("08", "09"))
+def test_committed_notebook_is_the_built_one(build, path):
+    built = nbformat.writes(build.build())
+    assert path.read_text() == built + "\n" * (not built.endswith("\n"))
 
 
-def test_committed_notebook_has_no_outputs():
-    nb = nbformat.read(NOTEBOOK_08, as_version=4)
+@pytest.mark.parametrize("path", NOTEBOOKS.values(), ids=("08", "09"))
+def test_committed_notebook_has_no_outputs(path):
+    nb = nbformat.read(path, as_version=4)
     code = [cell for cell in nb.cells if cell.cell_type == "code"]
     assert code
     for cell in code:
@@ -364,9 +370,9 @@ def test_a_good_file_is_found_behind_a_bad_one(empty):
 # ----------------------------------------------------------------- cells run out of order
 
 
-def run_cells(module, *parts):
-    """Run the code cells of notebook 08 that contain each of ``parts``, in this order."""
-    nb = build_08.build()
+def run_cells(module, *parts, build=build_08):
+    """Run the code cells of a notebook that contain each of ``parts``, in this order."""
+    nb = build.build()
     for part in parts:
         exec(find_cell(nb, part).source, vars(module))
 
@@ -389,11 +395,11 @@ def shorten(module):
     module.make_forcing = lambda place, **options: make(place, **{**options, "years": 0.02})
 
 
-def stops_with(module, part, capsys):
+def stops_with(module, part, capsys, build=build_08):
     """What a student reads when the cell that contains ``part`` stops gently."""
     capsys.readouterr()
     with pytest.raises(module.Stopped):
-        run_cells(module, part)
+        run_cells(module, part, build=build)
     return capsys.readouterr().out
 
 
@@ -476,6 +482,25 @@ def test_plot_year(monkeypatch, capsys, lat, winter):
     out = capsys.readouterr().out
     assert "61 m in December" in out and "2011 maps" in out
     plt.close("all")
+
+
+def test_plot_year_keeps_the_look_of_a_name(monkeypatch):
+    monkeypatch.setattr(plt, "show", lambda: None)
+    monkeypatch.setattr(column_core, "LOOKS", {"second": 1})
+    place = Place("Test", 45.0, np.array([0.0, 1000]), np.array([15.0, 5]), np.array([35.0, 35]),
+                  np.zeros(12), np.full(12, 0.1), np.full(12, 50.0))
+    run = column_core.run_column(place, make_forcing(place, years=1, dt=86400.0), "energy")
+
+    def looks(*names):
+        plot_year(dict.fromkeys(names, run), place)
+        lines = {line.get_label(): line for line in plt.gcf().axes[0].lines}
+        plt.close("all")
+        return [(lines[name].get_color(), lines[name].get_marker()) for name in names]
+
+    _, second = looks("first", "second")
+    assert looks("second") == [second]
+    assert looks("second", "other", "one more")[0] == second
+    assert second not in looks("other", "one more", "and one", "and two", "and three")
 
 
 def test_plot_year_says_which_run_reached_the_bottom(monkeypatch, capsys):
@@ -599,3 +624,303 @@ def test_08_deep_column_at_the_ends_of_the_knobs(empty, module, capsys, upwellin
     assert "nan" not in out and "inf" not in out
     too_long = "does not fit inside this 3000 m column"
     assert (too_long in out) == (upwelling > 0 and mixing / (upwelling / 100 / 86400) > 3000)
+
+
+# ----------------------------------------------------------------- notebook 09
+
+PWP, SPREAD = "def shear_mix(", "#@title What each place is given"
+RUN_1, KNOBS, RUN_2, RUN_3, RUN_4 = "runs[1] =", "fresh_lid = 0.0", "runs[2] =", "runs[3] =", "runs[4] ="
+MODELS = {"energy": "Energy budget", "pwp": "PWP"}
+
+
+def cells_09(module, *parts):
+    run_cells(module, *parts, build=build_09)
+
+
+def shorten_09(module):
+    shorten(module)
+    module.plot_storms = lambda stormy, calm, places: None
+
+
+def test_09_reads_as_it_should():
+    cells = build_09.build().cells
+    prose = "\n".join(cell.source for cell in cells if cell.cell_type == "markdown")
+    for cell in cells:
+        for word in ("best model", "correct model", "winner"):
+            assert word not in " ".join(cell.source.lower().split())
+    assert "stir_const" not in find_cell(build_09.build(), KNOBS).source
+    # every run comes after a place to write a prediction, and is followed by questions
+    for run in (RUN_1, KNOBS, RUN_2, RUN_3, RUN_4):
+        i = next(i for i, cell in enumerate(cells) if cell.cell_type == "code" and run in cell.source)
+        assert "Your prediction" in cells[i - 1].source and "?" in cells[i + 1].source
+    # the table to judge by: one row for each model, and nothing filled in
+    table = [line for line in prose.splitlines() if line.startswith("|")]
+    judged = [line for line in table if re.match(r"\| (Energy budget|PWP) \|", line)]
+    assert len(judged) == 2
+    for row in judged:
+        assert [cell.strip() for cell in row.strip("|").split("|")][1:] == [""] * 4
+
+
+def test_09_shows_both_rules():
+    nb = build_09.build()
+    code = [cell for cell in nb.cells if cell.cell_type == "code"]
+    for rule in (RULE, PWP):
+        cell = find_cell(nb, rule)
+        assert "cellView" not in cell.metadata
+        assert code.index(cell) < code.index(find_cell(nb, RUN_1))
+
+
+@pytest.fixture(scope="module")
+def executed_09(tmp_path_factory):
+    """The whole notebook, run on a made-up forcing file."""
+    folder = tmp_path_factory.mktemp("run")
+    shutil.copy(WOCE_SITES, folder)
+    write_forcing(folder / "forcing_2011.nc")
+    return execute(build_09.build(), folder)
+
+
+def test_09_runs_from_top_to_bottom(executed_09):
+    for cell in executed_09.cells:
+        for output in cell.get("outputs", []):
+            assert output.output_type != "error"
+            assert output.get("name") != "stderr", output.text
+    figures = [output for cell in executed_09.cells for output in cell.get("outputs", [])
+               if "image/png" in output.get("data", {})]
+    assert len(figures) == 6
+
+
+def test_09_without_the_forcing_file(empty):
+    shutil.copy(WOCE_SITES, empty)
+    nb = execute(build_09.build(), empty, allow_errors=True)
+    assert UPLOAD in printed(find_cell(nb, DATA))
+    for cell in nb.cells:
+        assert "Traceback" not in printed(cell) and "NameError" not in printed(cell)
+
+
+def test_09_both_models_get_the_same_weather(folder, module):
+    cells_09(module, MODEL, DATA, RULE, PWP)
+    shorten_09(module)
+    made, runs, felt = [], [], []
+    make, run_column = module.make_forcing, module.run_column
+
+    def watched_make(place, **options):
+        made.append((place.name, options, make(place, **options)))
+        return made[-1][2]
+
+    def watched_run(place, forcing, rule, **options):
+        assert options == {}
+        runs.append((place.name, forcing, rule))
+        felt.append([])
+        return run_column(place, forcing, rule)
+
+    def watch(step):
+        def watched(T, S, state, dz, dt, stress, *others):
+            felt[-1].append((dt, stress))
+            step(T, S, state, dz, dt, stress, *others)
+        return watched
+
+    module.make_forcing, module.run_column = watched_make, watched_run
+    for rule in MODELS:
+        module.RULES[rule] = watch(module.RULES[rule])
+    cells_09(module, RUN_2, RUN_3, RUN_4)
+
+    assert [(name, options) for name, options, _ in made] == [
+        ("North Atlantic", {}), ("Arabian Sea", {}),
+        ("North Atlantic", {"storms": False}), ("Arabian Sea", {"storms": False})]
+    assert len(runs) == 8
+    for (place, _, forcing), pair, seen in zip(
+            made, zip(runs[::2], runs[1::2]), zip(felt[::2], felt[1::2])):
+        assert [(name, rule) for name, _, rule in pair] == [(place, "energy"), (place, "pwp")]
+        assert all(used is forcing for _, used, _ in pair)
+        assert seen[0] == seen[1] == [(forcing.dt, stress) for stress in forcing.stress]
+
+
+def test_09_results_carry_the_right_names(folder, module):
+    cells_09(module, MODEL, DATA, RULE, PWP)
+    shorten_09(module)
+    module.make_forcing = lambda place, storms=True: storms
+    module.run_column = lambda place, forcing, rule, **options: (place.name, forcing, rule)
+    shown = []
+    module.plot_year = lambda runs, place: shown.append((runs, place.name))
+    module.plot_storms = lambda stormy, calm, places: shown.append((stormy, calm))
+    cells_09(module, RUN_2, RUN_3, RUN_4)
+    names = ("North Atlantic", "Arabian Sea")
+    stormy, calm = ({name: {MODELS[rule]: (name, storms, rule) for rule in MODELS} for name in names}
+                    for storms in (True, False))
+    assert shown == [(stormy[name], name) for name in names] + [(stormy, calm)]
+    assert module.runs[4] == calm
+
+
+def test_09_comparison_needs_only_the_setup_and_the_rules(folder, module):
+    cells_09(module, MODEL, DATA, RULE, PWP)
+    shorten_09(module)
+    for cell in cells_from(build_09.build(), "## 4"):
+        exec(cell.source, vars(module))
+    plt.close("all")
+
+
+@pytest.mark.parametrize("skipped", [RULE, PWP])
+@pytest.mark.parametrize("cell", [RUN_1, KNOBS, RUN_2])
+def test_09_skipped_rule(folder, module, capsys, skipped, cell):
+    cells_09(module, MODEL, DATA, *{RULE, PWP} - {skipped})
+    shorten_09(module)
+    message = stops_with(module, cell, capsys, build_09)
+    named = re.search(r'Run the cell that starts with "(.+)" first', message)[1]
+    assert find_cell(build_09.build(), skipped).source.startswith(named + "\n")
+
+
+def test_09_skipped_data_cell(module, capsys):
+    cells_09(module, MODEL, RULE, PWP)
+    for cell in (RUN_1, KNOBS, SPREAD, RUN_2, RUN_3):
+        assert 'Run the cell "Find the data" first.' in stops_with(module, cell, capsys, build_09)
+
+
+def test_09_skipped_run(folder, module, capsys):
+    cells_09(module, MODEL, DATA, RULE, PWP)
+    shorten_09(module)
+    assert 'Run the cell of "Run 2" first.' in stops_with(module, RUN_4, capsys, build_09)
+    cells_09(module, RUN_2)
+    assert 'Run the cell of "Run 3" first.' in stops_with(module, RUN_4, capsys, build_09)
+    headings = "\n".join(cell.source for cell in build_09.build().cells)
+    for number in (1, 2, 3, 4):
+        assert f"### Run {number}. " in headings  # the messages name headings that are there
+
+
+def test_09_cells_can_be_run_again(folder, module):
+    cells_09(module, MODEL, DATA, RULE, PWP, MODEL)
+    shorten_09(module)
+    cells_09(module, RUN_1, RUN_2, RUN_2, RUN_3, MODEL, RULE, PWP, DATA)
+    shorten_09(module)
+    cells_09(module, KNOBS, RUN_4)
+
+
+def test_09_knobs_reach_the_model(module):
+    places = Places({name: Place(name, 45.0, *[np.zeros(12)] * 6) for name in ("Fresh", "Salty")})
+    calls, shown = [], []
+
+    def run_column(place, forcing, rule, **options):
+        calls.append((place, forcing, rule, options))
+        return types.SimpleNamespace(T=np.array([10.0]))
+
+    exec(find_cell(build_09.build(), MODEL).source, vars(module))
+    vars(module).update(places=places, run_column=run_column,
+                        plot_year=lambda runs, place: shown.append((list(runs), place)),
+                        make_forcing=lambda place, **options: (place, options))
+    source = find_cell(build_09.build(), KNOBS).source
+    fresh, salty = places["Fresh"], places["Salty"]
+    for name, passed in ((None, None), ("uniform", "uniform"), ("Salty", salty)):
+        exec(set_knobs(source, place="Fresh", wind=2.0, heat=0.5, storms=False, fresh_lid=1.5,
+                       salinity=name), vars(module))
+        assert calls[-2] == (fresh, (fresh, {}), "pwp", {})  # the place as it is, to compare with
+        assert calls[-1] == (fresh, (fresh, dict(wind=2.0, heat=0.5, storms=False)), "pwp",
+                             dict(fresh_lid=1.5, salinity=passed))
+        assert shown[-1] == (["PWP", "PWP with your knobs"], fresh)
+
+
+def knob_ends():
+    """What the comments beside the knobs allow: both ends of each range, and every name."""
+    source = find_cell(build_09.build(), KNOBS).source
+    ends = [(name, float(end)) for name, *pair in
+            re.findall(r"(?m)^(\w+) = .*\((\S+) to (\S+)\)$", source) for end in pair]
+    assert len(ends) == 6
+    listed = re.findall(r'"([A-Z][\w ]+)"', source.split("# ---- end of knobs")[0])
+    assert set(listed) == set(PLACES)
+    return [*ends, ("storms", True), ("storms", False), ("salinity", None), ("salinity", "uniform"),
+            *((knob, name) for knob in ("place", "salinity") for name in PLACES)]
+
+
+@pytest.mark.filterwarnings("error")
+def test_09_ends_of_the_knobs(folder, module, capsys):
+    cells_09(module, MODEL, DATA, RULE, PWP)
+    shorten(module)
+    shown = []
+    module.plot_year = lambda runs, place: shown.append(runs)
+    source = find_cell(build_09.build(), KNOBS).source
+    for name, value in knob_ends():
+        exec(set_knobs(source, **{name: value}), vars(module))
+        for run in shown[-1].values():
+            assert np.isfinite(run.T).all() and np.isfinite(run.mld).all()
+    assert len(shown) == len(knob_ends())
+    assert "nan" not in capsys.readouterr().out
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not FORCING.exists(), reason="data/forcing_2011.nc is not in the repository")
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("name", PLACES)
+def test_09_corners_of_the_knobs_with_the_real_forcing(module, capsys, name):
+    # In full length: every place, with the wind, the heating and the lid at their ends together.
+    cells_09(module, MODEL, RULE, PWP)
+    here = module.load_places(WOCE_SITES, FORCING)[name]
+    ends = {knob: [value for other, value in knob_ends() if other == knob]
+            for knob in ("wind", "heat", "fresh_lid")}
+    for wind in ends["wind"]:
+        for heat in ends["heat"]:
+            for lid in ends["fresh_lid"]:
+                forcing = module.make_forcing(here, wind=wind, heat=heat)
+                run = module.run_column(here, forcing, "pwp", fresh_lid=lid)
+                assert np.isfinite(run.T).all() and np.isfinite(run.S).all()
+                assert np.isfinite(run.monthly_mld).all()
+                module.plot_year({"PWP with your knobs": run}, here)
+                module.check_water(run)
+                plt.close("all")
+    out = capsys.readouterr().out
+    assert "nan" not in out and "inf" not in out
+
+
+@pytest.mark.parametrize("coldest,warmest,says", [
+    (-1.9, 34.9, []), (-2.1, 20.0, ["-2.1 °C"]), (5.0, 51.3, ["51.3 °C"]),
+    (-4.2, 51.3, ["-4.2 °C", "51.3 °C"]),
+])
+def test_09_water_that_no_sea_has(module, capsys, coldest, warmest, says):
+    exec(find_cell(build_09.build(), MODEL).source, vars(module))
+    module.check_water(types.SimpleNamespace(T=np.array([[coldest, 10.0, warmest]])))
+    out = capsys.readouterr().out
+    assert re.findall(r"as \w+ as (\S+ °C)", out) == says
+    assert ("Do not trust this run." in out) == bool(says)
+
+
+def test_09_models_keep_their_look(folder, module):
+    cells_09(module, MODEL, DATA, RULE, PWP)
+    make = module.make_forcing
+    module.make_forcing = lambda place, **options: make(place, dt=86400.0, **options)
+    looks = {}
+    for cell in (RUN_1, KNOBS, RUN_2, RUN_3, RUN_4):
+        cells_09(module, cell)
+        for ax in plt.gcf().axes:
+            for line in ax.lines:
+                name = line.get_label()
+                if name.startswith("_") or "maps" in name:
+                    continue
+                model = "PWP" if "PWP" in name + ax.get_title() else "Energy budget"
+                kind = "yours" if "your knobs" in name else "a model"
+                looks.setdefault((model, kind), set()).add(
+                    (line.get_color(), line.get_linestyle(), line.get_marker()))
+        plt.close("all")
+    assert set(looks) == {("PWP", "a model"), ("PWP", "yours"), ("Energy budget", "a model")}
+    assert all(len(look) == 1 for look in looks.values())
+    for part in zip(*(next(iter(look)) for look in looks.values())):
+        assert len(set(part)) == 3  # colour, line and marker: each tells them apart
+
+
+def test_09_storm_figure(folder, module, capsys):
+    cells_09(module, MODEL, DATA, RULE, PWP)
+    depth = iter(range(8))
+
+    def made_up():
+        k = next(depth)
+        return types.SimpleNamespace(monthly_mld=np.arange(12.0) + 100 * (k + 1), hit_floor=k == 5)
+
+    stormy, calm = ({name: {model: made_up() for model in MODELS.values()}
+                     for name in ("North Atlantic", "Arabian Sea")} for _ in range(2))
+    module.plot_storms(stormy, calm, module.places)
+    axes = plt.gcf().axes
+    assert [ax.get_title() for ax in axes] == [
+        f"{name}: {model}" for name in stormy for model in MODELS.values()]
+    lines = [{line.get_label(): line.get_ydata()[0] for line in ax.lines} for ax in axes]
+    assert [tuple(panel.values())[:2] for panel in lines] == [(100, 500), (200, 600), (300, 700), (400, 800)]
+    assert all(ax.get_ylim()[0] > ax.get_ylim()[1] == 0 for ax in axes)
+    assert axes[0].get_ylim() == axes[1].get_ylim() and axes[2].get_ylim() == axes[3].get_ylim()
+    out = capsys.readouterr().out
+    assert "111 m in December" in out and "811 m in December" in out
+    assert out.count("reached the bottom") == 1

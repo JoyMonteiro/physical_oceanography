@@ -36,6 +36,12 @@ WOCE_URL = ("https://raw.githubusercontent.com/JoyMonteiro/physical_oceanography
             "main/data/woce_sites.nc")
 PLACES = ("North Atlantic", "North Pacific", "Arabian Sea", "Bay of Bengal", "Southeast Pacific",
           "South of Indian Ocean")  # in both data files
+# Colour, line and marker of the curves in plot_year, in the order in which they are used.
+# Colour-blind readers can tell the colours apart.
+STYLES = (("#0072B2", "-", "o"), ("#D55E00", "--", "^"), ("#009E73", "-.", "D"),
+          ("#CC79A7", (0, (5, 1, 1, 1, 1, 1)), "v"))
+LOOKS = {}  # runs that keep one of STYLES in every figure: its number by name of run
+LEGEND = {}  # where the legend of plot_year goes; if empty, wherever it hides least
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
           "September", "October", "November", "December")
 
@@ -509,10 +515,10 @@ def plot_year(runs, place):
     (thick) and single days (thin). Below it are the profiles in the middle of March and of
     September. Runs that reached the bottom of the column are marked.
     """
+    spare = [look for number, look in enumerate(STYLES) if number not in LOOKS.values()]
+    spare = iter(spare * len(runs))
+    looks = [STYLES[LOOKS[name]] if name in LOOKS else next(spare) for name in runs]
     runs = {name + " (reached the bottom)" * run.hit_floor: run for name, run in runs.items()}
-    # Colours that colour-blind readers can tell apart.
-    looks = [("#0072B2", "-", "o"), ("#D55E00", "--", "^"), ("#009E73", "-.", "D"),
-             ("#CC79A7", (0, (5, 1, 1, 1, 1, 1)), "v")]
     winter, summer = (2, 8) if place.lat >= 0 else (8, 2)  # months, January is 0
     _, axes = plt.subplot_mosaic(
         [["year"] * 4, ["winter T", "winter S", "summer T", "summer S"]],
@@ -522,7 +528,7 @@ def plot_year(runs, place):
 
     deepest = max([place.mld.max()] + [run.monthly_mld.max() for run in runs.values()])
     bottom = max(run.depth[-1] for run in runs.values())
-    for (name, run), (color, line, marker) in zip(runs.items(), looks * len(runs)):
+    for (name, run), (color, line, marker) in zip(runs.items(), looks):
         month = run.profile_day % YEAR / MONTH
         order = np.argsort(month)
         daily = run.mld[np.searchsorted(run.day, run.profile_day)]
@@ -538,7 +544,7 @@ def plot_year(runs, place):
     axes["year"].set(title="Mixed-layer depth", ylabel="depth (m)", xlim=(0, 12),
                      ylim=(1.15 * deepest, 0))
     axes["year"].set_xticks(middle, [name[:3] for name in MONTHS])
-    axes["year"].legend()
+    axes["year"].legend(**LEGEND)
     for season, m in (("winter", winter), ("summer", summer)):
         for x, label in (("T", "temperature (°C)"), ("S", "salinity (about g/kg)")):
             ax = axes[f"{season} {x}"]

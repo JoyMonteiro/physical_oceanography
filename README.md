@@ -44,6 +44,23 @@ The notebook is generated: edit
 [`notebooks/column_core.py`](notebooks/column_core.py), and run
 `python notebooks/build_08_column_energy_budget.py`, not the `.ipynb`.
 
+## 09 — Two models of the mixed layer: energy or shear?
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/09_column_pwp.ipynb)
+
+[`notebooks/09_column_pwp.ipynb`](notebooks/09_column_pwp.ipynb) runs the column of notebook 08 with a second mixing
+rule, that of Price, Weller and Pinkel (1986, "PWP"), in which the wind drives a current and the shear below it does
+the mixing. Students read both rules, try PWP on its own, and then run both models under identical weather in the
+North Atlantic and the Arabian Sea, with storms and without. They fill in a table to judge the two; the notebook does
+not say which to prefer. The comparison (section 4) takes about 20 minutes in class and also works on its own at
+home. Students should have met the Coriolis effect and the Ekman layer.
+
+It needs the same two data files as notebook 08, and it too is saved without outputs; please keep it that way.
+
+The notebook is generated: edit [`notebooks/build_09_column_pwp.py`](notebooks/build_09_column_pwp.py), or the model in
+[`notebooks/column_core.py`](notebooks/column_core.py), and run `python notebooks/build_09_column_pwp.py`, not the
+`.ipynb`. After a change to the model, rebuild notebook 08 as well.
+
 ## 10 — Mixing two waters: temperature, salinity and density
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/10_ts_mixing.ipynb)
