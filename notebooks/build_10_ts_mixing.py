@@ -148,10 +148,10 @@ def table(headings, rows):
     """Print rows of a label, a water (or None) and densities, under two lines of headings."""
     width = max(len(label) for label, *_ in rows) + 2
     for line in headings:
-        print(" " * width + "".join(f"{word:>13}" for word in line))
+        print(" " * width + "".join(f"{word:>17}" for word in line))
     for label, water, *densities in rows:
         numbers = [f"{water[1]:.2f}", f"{water[0]:.2f}"] if water else ["", ""]
-        print(f"{label:<{width}}" + "".join(f"{n:>13}" for n in numbers + [three(d) for d in densities]))
+        print(f"{label:<{width}}" + "".join(f"{n:>17}" for n in numbers + [three(d) for d in densities]))
 
 
 def ts_axes(ax, SA, CT):
@@ -249,7 +249,7 @@ def compare_formulas(waters, share, tangent_at):
     line = mix(a, b, shares)
     right.plot(shares, gsw.sigma0(*line), color="0.3", lw=2.5, label="real formula")
     right.plot(shares, linear_sigma0(*line, *tangent), color="#009E73", ls="--", lw=2.5,
-               label="linear formula")
+               label="linear formula (tangent)")
     right.plot(tangent_at, gsw.sigma0(*tangent), "x", color="#009E73", ms=13, mew=3, zorder=7)
     right.plot(share, gsw.sigma0(*mixture), **MIXTURE)
     right.set(xlabel="share of water 2 in the mixture", ylabel="density (kg/m³ above 1000)",
@@ -266,7 +266,8 @@ def compare_formulas(waters, share, tangent_at):
         return np.array([gsw.sigma0(*water), linear_sigma0(*water, *tangent)])
 
     average = (1 - share) * both(a) + share * both(b)
-    table([("temperature", "salinity", "density,", "density,"), ("(°C)", "(g/kg)", "real", "linear")],
+    table([("temperature", "salinity", "density,", "density,"),
+            ("(°C)", "(g/kg)", "real formula", "linear, tangent")],
           [(names[0], a, *both(a)), (names[1], b, *both(b)),
            ("average of the two, by share", None, *average), ("mixture", mixture, *both(mixture)),
            ("mixture minus average", None, *(both(mixture) - average))])
@@ -314,9 +315,14 @@ def mix_ocean(profiles, first, second, share, target, surroundings=None, heavies
         SA, CT = profile.SA[top], profile.CT[top]
         shown += zip(SA, CT)
         ax.plot(SA, CT, lw=1.3, ms=3, label=f"{place}, 0 to {DEEPEST} m", **look_style(place))
-        for level in (200, 1000) if place == target[0] else (200,):
-            ax.annotate(f"{level} m", profile.at(level), (5, -8), textcoords="offset points",
-                        fontsize=7, color=TS_PLACES[place][0], zorder=7)
+        # Depths along the curve, on the side where it leaves room; not where a marker says it already.
+        if (place, 200) not in (first, second, target[:2]):
+            left = place in ("Northern Arabian Sea", "Gulf of Aden")
+            ax.annotate("200 m", profile.at(200), (-7 if left else 7, -7), textcoords="offset points",
+                        ha="right" if left else "left", fontsize=7, color=TS_PLACES[place][0])
+        if place == target[0]:
+            ax.annotate(f"{DEEPEST} m", profile.at(DEEPEST), (0, -14), textcoords="offset points",
+                        ha="center", fontsize=7, color=TS_PLACES[place][0])
     ax.plot(*zip(a, b), "k:", lw=2, label="mixtures of the two waters")
     for (place, _), name, water in zip((first, second), names, waters):
         colour, _, marker = TS_PLACES[place]
@@ -333,24 +339,25 @@ def mix_ocean(profiles, first, second, share, target, surroundings=None, heavies
     plt.show()
 
     density_a, density_b = gsw.sigma0(*a), gsw.sigma0(*b)
-    real, linear = gsw.sigma0(*mixture), (1 - share) * density_a + share * density_b
-    table([("temperature", "salinity", "density,", "density,"), ("(°C)", "(g/kg)", "real", "linear")],
+    real, line = gsw.sigma0(*mixture), (1 - share) * density_a + share * density_b
+    table([("temperature", "salinity", "density,", "density,"),
+            ("(°C)", "(g/kg)", "real formula", "straight line")],
           [(names[0], a, density_a, density_a), (names[1], b, density_b, density_b),
-           ("mixture", mixture, real, linear), (goal_name, goal, gsw.sigma0(*goal))])  # measured: one density
+           ("mixture", mixture, real, line), (goal_name, goal, gsw.sigma0(*goal))])  # measured: one density
     if heaviest:
         shares = np.linspace(0, 1, 101)
         densities = gsw.sigma0(*mix(a, b, shares))
         best = np.argmax(densities)
         print("\nThe heaviest mixture of these two waters, whatever the share:")
         print(f"    real formula:   {three(densities[best])} kg/m³, at share {shares[best]:.2f}")
-        print(f"    linear formula: {three(max(density_a, density_b))} kg/m³, "
+        print(f"    straight line:  {three(max(density_a, density_b))} kg/m³, "
               f"at share {float(density_b > density_a):.2f}")
     if surroundings:
         profile = profiles[surroundings]
         densities = gsw.sigma0(profile.SA, profile.CT)
-        if real < densities[0]:
+        if real < densities[0] - 1e-9:
             print(f"\nThe mixture is lighter than all the water of the {surroundings}.")
-        elif real > densities[-1]:
+        elif real > densities[-1] + 1e-9:
             print(f"\nThe mixture is heavier than all the water of the {surroundings}.")
         else:
             depth = np.interp(real, densities, profile.depth)
@@ -623,14 +630,16 @@ PACIFIC_ASK = r"""
 - At which depth is the Oyashio coldest? Water that is colder than the water above and below it is often left
   over from last winter. What could this tell you about the surface in winter?
 
-Next you mix the two waters, first from the surface. The assumptions of section 2 still hold. The last column of the
-table uses a linear formula that is right for both waters. Such a formula must give the mixture the average of their
-two densities, counted by share. For the star we give only the real density.
+Next you mix the two waters, first from the surface. The assumptions of section 2 still hold.
+
+**The last column of the table,** *straight line*, is not the tangent of section 3. The tangent is right at one point
+only, and it can be wrong for the two waters themselves. So here we draw a straight line between the real densities of
+the two waters, and give the mixture the density on that line at its share. The star has only a real density.
 """
 
 PACIFIC_GAPS = r"""
 Mixing the two surface waters (can / cannot) make water with the temperature, salinity and density of the minimum,
-because ... With the linear formula my answer is (the same / different), because ...
+because ... With the straight line my answer is (the same / different), because ...
 """
 
 PACIFIC_RUN = """
@@ -650,14 +659,14 @@ PACIFIC_DIFFER = r"""
 **How does it differ?** The star is the salinity minimum. Water below the gold line is heavier than the star.
 
 - Start with both depths at 0. Move the share from 0 to 1. How close does the mixture come to the star, in
-  temperature, in salinity and in density? Does the choice of formula change your answer?
+  temperature, in salinity and in density? Does the straight line give another answer than the real formula?
 - Now let winter in. Take the Oyashio water from the depth where it is coldest, and Kuroshio Extension water from
   100 or 200 m. How much of the gap in density is left? Is taking water from these depths a fair way to stand in
   for winter? What would you want to measure?
 - Search for depths and a share that bring the mixture onto the star. Write down what you find. Is there more than
   one answer? Would you still call these surface waters?
 - Can you find two waters that are both lighter than the star, with a mixture that is heavier? Try Oyashio water from
-  100 to 150 m and Kuroshio Extension water from 400 to 500 m. Can the linear formula do that?
+  100 to 150 m and Kuroshio Extension water from 400 to 500 m. Can the straight line do that?
 
 If you read further: papers often use another density scale, *neutral density*, which also takes account of the
 pressure at depth. On that scale this layer has 26.82. On the scale used here the same water has 26.72.
@@ -692,6 +701,9 @@ ARABIAN_ASK = r"""
 
 Suppose that water from the Gulf of Aden spreads out into the Arabian Sea and mixes with the water it finds
 there. That is an idea, not something the figure shows. The mixing cell can test part of it.
+
+In its table, the column *straight line* gives the density that the mixture would have if it were just the average of
+the real densities of the two waters, counted by share.
 """
 
 DEEP_GAPS = r"""
@@ -763,7 +775,9 @@ SHALLOW_DIFFER = r"""
   the temperature at the same time?
 - Water tends to spread at the level where its surroundings are equally heavy. Set the share to 1, so that you see
   the second water alone. At what depth would northern surface water lie in the south? And surface water from
-  the Gulf of Aden? Is that enough to say which of the two feeds the layer at 75 m?
+  the Gulf of Aden? Remember that these are averages over the year. In winter the surface water is heavier, so it
+  would lie deeper than this notebook shows.
+- Can you tell from this whether either of the two feeds the layer at 75 m? What else would you need to know?
 
 *Double-click here and write:* What the profiles show: ... What I conclude about where the water came from: ... What
 would change my mind: ...

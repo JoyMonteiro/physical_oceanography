@@ -313,10 +313,115 @@ def test_pacific_table(cells, capsys, depths, share):
     np.testing.assert_allclose(numbers(out, "mixture "), [mixture[1], mixture[0], gsw.sigma0(*mixture),
                                                           shared], atol=0.0051)
     # no straight-line formula makes a mixture heavier than both waters
-    heaviest = re.search(r"linear formula: (\S+) kg", out)
+    heaviest = re.search(r"straight line: +(\S+) kg", out)
     assert float(heaviest[1]) == pytest.approx(max(gsw.sigma0(*a), gsw.sigma0(*b)), abs=0.0051)
     minimum = numbers(out, "salinity minimum")
     np.testing.assert_allclose(minimum[:3], [6.71, 34.22, 26.716], atol=0.0051)
+
+
+# The numbers in the next three tests were worked out from woce_sites.nc and gsw without this module.
+
+
+@pytest.mark.parametrize("depths,share,expected", [
+    ((0, 0), 0.5, [13.52, 33.81, 25.251, 25.032]), ((125, 500), 0.7, [5.42, 34.04, 26.737, 26.691])])
+def test_pacific_mixture_against_fixed_numbers(cells, capsys, depths, share, expected):
+    cells(*SETUP)
+    capsys.readouterr()
+    cells(PACIFIC, oyashio_depth=depths[0], kuroshio_depth=depths[1], share=share)
+    np.testing.assert_allclose(numbers(capsys.readouterr().out, "mixture "), expected, atol=0.0011)
+
+
+@pytest.mark.parametrize("depths,real,line", [
+    ((0, 0), "25.679 kg/m³, at share 0.00", "25.679 kg/m³, at share 0.00"),
+    ((100, 200), "26.607 kg/m³, at share 0.12", "26.592 kg/m³, at share 0.00"),
+    ((125, 500), "26.738 kg/m³, at share 0.63", "26.709 kg/m³, at share 1.00")])
+def test_heaviest_mixture(cells, capsys, depths, real, line):
+    cells(*SETUP)
+    capsys.readouterr()
+    cells(PACIFIC, oyashio_depth=depths[0], kuroshio_depth=depths[1])
+    out = capsys.readouterr().out
+    assert re.search(rf"real formula: +{re.escape(real)}\n", out)
+    assert re.search(rf"straight line: +{re.escape(line)}\n", out)
+
+
+@pytest.mark.parametrize("place,depth", [("Northern Arabian Sea", 90), ("Gulf of Aden", 74)])
+def test_depth_where_the_mixture_lies(cells, capsys, place, depth):
+    cells(*SETUP)
+    capsys.readouterr()
+    cells(SHALLOW_SALT, place_2=place, share=1)
+    out = capsys.readouterr().out
+    assert f"In the Southern Arabian Sea, water as heavy as the mixture lies at about {depth} m." in out
+
+
+def test_mixture_outside_the_range_of_the_surroundings(monkeypatch, capsys):
+    monkeypatch.setattr(plt, "show", lambda: None)
+    profiles = load_profiles(WOCE_SITES)
+    aden = profiles["Gulf of Aden"]
+    top = aden.depth <= 300
+    profiles["Gulf of Aden"] = build_10.Profile(aden.depth[top], aden.SA[top], aden.CT[top])
+    said = {}
+    for depth in (0, 200, 700):  # southern water of 22.4, 26.3 and 27.2, against 23.5 to 26.7
+        water = ("Southern Arabian Sea", depth)
+        build_10.mix_ocean(profiles, water, water, 0.3, target=water, surroundings="Gulf of Aden")
+        said[depth] = capsys.readouterr().out
+    plt.close("all")
+    assert "The mixture is lighter than all the water of the Gulf of Aden." in said[0]
+    assert "In the Gulf of Aden, water as heavy as the mixture lies at about" in said[200]
+    assert "The mixture is heavier than all the water of the Gulf of Aden." in said[700]
+
+
+def test_surface_water_lies_at_its_own_surface(cells, capsys):
+    cells(*SETUP)
+    for share in np.linspace(0, 1, 11):  # rounding must not make it lighter than itself
+        capsys.readouterr()
+        cells(SHALLOW_SALT, place_1="Southern Arabian Sea", place_2="Southern Arabian Sea",
+              share=float(share))
+        assert "lies at about 0 m" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("heading,first_run,also", [
+    ("## 4", PACIFIC, ("not the tangent of section 3", "right at one point only")),
+    ("## 5", DEEP_SALT, ("average",))])
+def test_ocean_sections_explain_the_straight_line(heading, first_run, also):
+    """Before the first run of the section, in words that match the heading of the column."""
+    nb = build_10.build()
+    start = next(i for i, cell in enumerate(nb.cells) if cell.source.startswith(heading))
+    end = nb.cells.index(find_cell(nb, first_run))
+    text = " ".join(" ".join(cell.source for cell in nb.cells[start:end]).split())
+    assert "*straight line*" in text and "real densities" in text
+    assert all(words in text for words in also)
+    later = [cell.source for cell in nb.cells[start:] if cell.cell_type == "markdown"]
+    assert not any("linear" in source for source in later)
+
+
+def test_straight_line_is_the_heading_of_the_column(cells, capsys):
+    cells(*SETUP)
+    for lesson, heading in ((COMPARE, "tangent"), (PACIFIC, "straight line"),
+                            (DEEP_SALT, "straight line"), (SHALLOW_SALT, "straight line")):
+        capsys.readouterr()
+        cells(lesson)
+        assert capsys.readouterr().out.splitlines()[1].endswith(" " + heading)
+
+
+@pytest.mark.parametrize("lesson,knobs", [
+    (PACIFIC, {}), (PACIFIC, dict(oyashio_depth=100, kuroshio_depth=200)), (DEEP_SALT, {}),
+    (SHALLOW_SALT, {}), (SHALLOW_SALT, dict(place_2="Northern Arabian Sea", compare_depth=75,
+                                          compare_place="Southern Arabian Sea"))])
+def test_depth_labels_are_clear_of_the_curves(cells, lesson, knobs):
+    cells(*SETUP)
+    cells(lesson, **knobs)
+    fig = plt.gcf()
+    fig.canvas.draw()
+    ax = fig.axes[0]
+    labels = [text for text in ax.texts if text.get_text() in ("200 m", "1500 m")]
+    assert len(labels) >= 2
+    for label in labels:
+        box = label.get_window_extent()
+        for line in ax.lines:
+            x, y = ax.transData.transform(line.get_xydata()).T
+            steps = np.linspace(0, len(x) - 1, 200 * len(x))
+            points = np.column_stack([np.interp(steps, range(len(x)), v) for v in (x, y)])
+            assert not any(box.contains(*point) for point in points), (label.get_text(), line)
 
 
 def test_the_salinity_minimum_is_at_600_m():
