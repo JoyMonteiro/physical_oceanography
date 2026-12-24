@@ -22,3 +22,24 @@ the CPU. The notebook pins climt-fv at tag **`v0.1.0`** (its first cell installs
 The notebook is generated: edit [`notebooks/build_01_wind_driven_gyre.py`](notebooks/build_01_wind_driven_gyre.py)
 and run `python notebooks/build_01_wind_driven_gyre.py`, not the `.ipynb`. The climt-fv install URL is the
 constant `CLIMT_FV_INSTALL` at the top of that script.
+
+## 08 — The mixed layer in one column: an energy budget
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/08_column_energy_budget.ipynb)
+
+[`notebooks/08_column_energy_budget.ipynb`](notebooks/08_column_energy_budget.ipynb) asks why the winter mixed
+layer at 50–60°N is much deeper in the North Atlantic than in the North Pacific. Students run a one-column ocean
+for both places, change one thing at a time, and write a prediction before each run. The mixing rule is an energy
+budget: the wind supplies stirring energy, and lifting heavier water spends it. A last section, which stands on
+its own, balances upwelling and mixing below 1000 m. No fluid dynamics is assumed, and nothing is installed.
+
+The column starts from WOCE annual-mean profiles ([`data/woce_sites.nc`](data/woce_sites.nc), fetched by the
+notebook if it is missing). Its monthly heating and wind, and the mixed-layer maps it is compared with, are for 2011
+and come from an ocean model whose source is still being traced. They are in `forcing_2011.nc`, which is not in this
+repository: the teacher shares it, and the notebook asks for it. The notebook is saved without outputs for the same
+reason; please keep it that way.
+
+The notebook is generated: edit
+[`notebooks/build_08_column_energy_budget.py`](notebooks/build_08_column_energy_budget.py), or the model in
+[`notebooks/column_core.py`](notebooks/column_core.py), and run
+`python notebooks/build_08_column_energy_budget.py`, not the `.ipynb`.

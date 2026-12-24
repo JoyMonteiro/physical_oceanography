@@ -7,8 +7,12 @@ its opening marker line to its closing one, goes in a cell students read, and th
 collapsed cell that runs first.
 """
 
+import sys
 from dataclasses import dataclass
+from pathlib import Path
+from urllib.request import urlopen
 
+import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 
@@ -24,6 +28,11 @@ LID_DEPTH = 100.0            # thickness of the layer that fresh_lid freshens, m
 MLD_STEP = 0.03              # density step that marks the base of the mixed layer, kg/m3
 STORM_SIZE = 1.34            # size of the storms; doubles the mean stirring energy
 STORM_MEMORY = 2 * 86400.0   # s
+
+WOCE_URL = ("https://raw.githubusercontent.com/JoyMonteiro/physical_oceanography/"
+            "main/data/woce_sites.nc")
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+          "September", "October", "November", "December")
 
 # Mixing rules by name. Each is called once per time step, after the heating, as
 #     rule(T, S, state, dz, dt, stress, lat, stir_const)
@@ -146,10 +155,24 @@ RULES["pwp"] = pwp_step
 # --- end visible ---
 
 
+class Stopped(Exception):
+    """Ends a cell after a message has been printed. Jupyter shows one line, no traceback."""
+
+    def _render_traceback_(self):
+        return ["The cell stopped here."]
+
+
+def _stop(message):
+    print(message)
+    raise Stopped(message)
+
+
 class Places(dict):
     """Places by name. A wrong name raises an error that lists the right ones."""
 
     def __missing__(self, name):
+        if not self:
+            _stop('There are no places yet. Run the cell "Find the data" first.')
         raise KeyError(f"no place called {name!r}; the places are: {', '.join(self)}")
 
 
@@ -183,6 +206,52 @@ class Run:
     depth: np.ndarray        # depths of the layer centres, m
     monthly_mld: np.ndarray  # mean depth by month over the last year, January first, m
     hit_floor: bool          # True if the mixed layer ever reached the bottom
+
+
+def _look_for(name):
+    """Path of a data file in data/, ../data/ or the working folder; None if it is in none."""
+    for folder in ("data", "../data", "."):
+        path = Path(folder, name)
+        if path.is_file():
+            return path
+    return None
+
+
+def find_woce():
+    """Path of woce_sites.nc, which is fetched from the public repository if it is not here."""
+    path = _look_for("woce_sites.nc")
+    if path is None:
+        try:
+            with urlopen(WOCE_URL, timeout=30) as reply:
+                content = reply.read()
+        except OSError as error:
+            _stop(f"Could not fetch woce_sites.nc ({error}). "
+                  "Check the internet connection, then run this cell again.")
+        path = Path("woce_sites.nc")
+        path.write_bytes(content)
+    return path
+
+
+def find_data():
+    """Paths of woce_sites.nc and forcing_2011.nc.
+
+    The second file is not public. If it is missing, Colab shows an upload box; elsewhere the
+    cell stops with a message.
+    """
+    woce = find_woce()
+    path = _look_for("forcing_2011.nc")
+    if path is None and "google.colab" in sys.modules:
+        from google.colab import files
+
+        print("Choose the file forcing_2011.nc (your teacher will share it).")
+        for name, content in files.upload().items():
+            # A browser that downloads the file twice calls the second one "forcing_2011 (1).nc".
+            if name.startswith("forcing_2011") and name.endswith(".nc"):
+                path = Path("forcing_2011.nc")
+                path.write_bytes(content)
+    if path is None:
+        _stop("Upload forcing_2011.nc (your teacher will share it), then run this cell again.")
+    return woce, path
 
 
 def load_places(woce_path, forcing_path):
@@ -316,6 +385,60 @@ def run_column(profile, forcing, rule, *, fresh_lid=0.0, salinity=None,
     )
     return Run(forcing.day, mld, forcing.day[stored], daily_T, daily_S, depth,
                monthly_mld, hit_floor)
+
+
+def plot_year(runs, place):
+    """Plot the last year of each run, with the 2011 maps at ``place``.
+
+    ``runs`` is a dict of Run by name. The top panel has the mixed-layer depth: monthly means
+    (thick) and single days (thin). Below it are the profiles in the middle of March and of
+    September.
+    """
+    # Colours that colour-blind readers can tell apart.
+    looks = [("#0072B2", "-", "o"), ("#D55E00", "--", "^"), ("#009E73", "-.", "D"),
+             ("#CC79A7", (0, (5, 1, 1, 1, 1, 1)), "v")]
+    winter, summer = (2, 8) if place.lat >= 0 else (8, 2)  # months, January is 0
+    _, axes = plt.subplot_mosaic(
+        [["year"] * 4, ["winter T", "winter S", "summer T", "summer S"]],
+        figsize=(10, 8), layout="constrained")
+    middle = np.arange(12) + 0.5
+    maps = f"2011 maps, {place.name}"
+
+    deepest = max([place.mld.max()] + [run.monthly_mld.max() for run in runs.values()])
+    bottom = max(run.depth[-1] for run in runs.values())
+    for (name, run), (color, line, marker) in zip(runs.items(), looks * len(runs)):
+        month = run.profile_day % YEAR / MONTH
+        order = np.argsort(month)
+        daily = run.mld[np.searchsorted(run.day, run.profile_day)]
+        axes["year"].plot(month[order], daily[order], color=color, lw=0.8, alpha=0.5)
+        axes["year"].plot(middle, run.monthly_mld, color=color, ls=line, marker=marker, lw=2.2,
+                          label=name)
+        for season, m in (("winter", winter), ("summer", summer)):
+            day = np.argmin(np.abs(month - middle[m]))
+            axes[f"{season} T"].plot(run.T[day], run.depth, color=color, ls=line, lw=2)
+            axes[f"{season} S"].plot(run.S[day], run.depth, color=color, ls=line, lw=2)
+    axes["year"].plot(middle, place.mld, color="black", ls=":", marker="s", lw=2.2, label=maps)
+
+    axes["year"].set(title="Mixed-layer depth", ylabel="depth (m)", xlim=(0, 12),
+                     ylim=(1.15 * deepest, 0))
+    axes["year"].set_xticks(middle, [name[:3] for name in MONTHS])
+    axes["year"].legend()
+    for season, m in (("winter", winter), ("summer", summer)):
+        for x, label in (("T", "temperature (°C)"), ("S", "salinity (about g/kg)")):
+            ax = axes[f"{season} {x}"]
+            ax.set_title(f"End of {season}, mid-{MONTHS[m][:3]}", fontsize="medium")
+            ax.set(xlabel=label, ylim=(min(bottom, max(400, 1.3 * deepest)), 0))
+            left, right = ax.get_xlim()
+            spare = max(0, 1 - (right - left)) / 2  # do not blow up differences below 1 unit
+            ax.set_xlim(left - spare, right + spare)
+    axes["winter T"].set_ylabel("depth (m)")
+    for ax in axes.values():
+        ax.grid(alpha=0.3)
+    plt.show()
+
+    print("Deepest month (monthly mean):")
+    for name, depths in [(name, run.monthly_mld) for name, run in runs.items()] + [(maps, place.mld)]:
+        print(f"  {name}: {depths.max():.0f} m in {MONTHS[depths.argmax()]}")
 
 
 def deep_steady(T_top, T_bottom, upwelling, mixing, top=1000.0, bottom=4000.0, n=301):
