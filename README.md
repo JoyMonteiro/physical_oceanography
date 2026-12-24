@@ -3,6 +3,23 @@
 Teaching notebooks for a physical oceanography class. Each runs in Google Colab from the link below; nothing
 needs to be installed locally.
 
+## 00 — A first look at the ocean's temperature and salinity
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/00_first_look.ipynb)
+
+[`notebooks/00_first_look.ipynb`](notebooks/00_first_look.ipynb) asks students to say what they expect and then look.
+It has four parts, each used on its own: temperature in the whole ocean; why temperatures and densities at different
+depths cannot be compared directly; recognising water by its temperature and salinity; and following the deep water
+of the Atlantic. No programming or fluid dynamics is assumed.
+
+The data are the WOCE annual-mean climatology at every whole degree ([`data/woce_small.nc`](data/woce_small.nc),
+5 MB, fetched by the notebook if it is missing), cut from the 0.5° original by
+[`scripts/make_woce_small.py`](scripts/make_woce_small.py). The notebook installs
+[`gsw`](https://teos-10.github.io/GSW-Python/) and `netCDF4` if they are missing.
+
+The notebook is generated: edit [`notebooks/build_00_first_look.py`](notebooks/build_00_first_look.py) and run
+`python notebooks/build_00_first_look.py`, not the `.ipynb`.
+
 ## 01 — Wind-driven gyres
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/01_wind_driven_gyre.ipynb)

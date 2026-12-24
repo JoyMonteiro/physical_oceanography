@@ -17,7 +17,7 @@ dependencies = [
 notebook = ["ipython"]           # show() returns IPython HTML
 test = [
     "pytest", "ipython",
-    "xarray", "scipy", "gsw",                # the column and T-S notebooks; scipy reads the data files
+    "xarray", "scipy", "gsw", "netCDF4",     # the data notebooks; scipy and netCDF4 read the data files
     "nbformat", "nbclient", "ipykernel",     # to build the notebooks and run them from top to bottom
 ]
 
