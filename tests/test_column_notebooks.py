@@ -4,6 +4,7 @@ import re
 import shutil
 import sys
 import types
+from http.client import IncompleteRead
 from pathlib import Path
 
 import matplotlib
@@ -16,6 +17,7 @@ import matplotlib.pyplot as plt
 import nbformat
 import numpy as np
 import pytest
+import xarray as xr
 from column_core import (
     Place,
     Places,
@@ -26,14 +28,26 @@ from column_core import (
     plot_year,
 )
 from nbclient import NotebookClient
-from nbformat.v4 import new_code_cell
 
 ROOT = Path(__file__).resolve().parents[1]
 WOCE_SITES = ROOT / "data" / "woce_sites.nc"
 FORCING = ROOT / "data" / "forcing_2011.nc"
 NOTEBOOK_08 = ROOT / "notebooks" / "08_column_energy_budget.ipynb"
+PLACES = ["North Atlantic", "North Pacific", "Arabian Sea", "Bay of Bengal", "Southeast Pacific",
+          "South of Indian Ocean"]
 UPLOAD = "Upload forcing_2011.nc (your teacher will share it), then run this cell again."
-FLOOR = "reached the bottom of the column"
+
+
+def write_forcing(path):
+    """A made-up forcing file: the same seasons at every place, turned round in the south."""
+    lat = np.array([55.0, 55, 16, 16, -55, -55])
+    season = -np.cos(2 * np.pi * np.arange(12) / 12) * np.sign(lat)[:, None]
+    dims = ("place", "month")
+    xr.Dataset({"heating": (dims, 80 * season), "stress": (dims, 0.08 - 0.04 * season),
+                "mld": (dims, 60 - 40 * season)},
+               coords={"place": PLACES, "month": np.arange(1, 13), "lat": ("place", lat)},
+               ).to_netcdf(path)
+    return path
 
 
 def execute(nb, folder, **options):
@@ -145,13 +159,13 @@ def test_find_data_order(empty):
     folders = [empty / "data", empty.parent / "data", empty]
     for folder in folders:
         folder.mkdir(exist_ok=True)
-        for name in ("woce_sites.nc", "forcing_2011.nc"):
-            (folder / name).write_text(str(folder))
+        shutil.copy(WOCE_SITES, folder)
+        write_forcing(folder / "forcing_2011.nc")
     for folder in folders:
         woce, forcing = find_data()
         assert isinstance(woce, Path) and isinstance(forcing, Path)
-        assert (woce.name, forcing.name) == ("woce_sites.nc", "forcing_2011.nc")
-        assert woce.read_text() == forcing.read_text() == str(folder)
+        assert woce.resolve() == (folder / "woce_sites.nc").resolve()
+        assert forcing.resolve() == (folder / "forcing_2011.nc").resolve()
         woce.unlink()
         forcing.unlink()
 
@@ -177,18 +191,22 @@ def test_missing_woce_file_is_fetched_once(empty, monkeypatch):
 
     def urlopen(url, **options):
         asked.append(url)
-        return Reply(b"profiles")
+        return Reply(WOCE_SITES.read_bytes())
 
     monkeypatch.setattr(column_core, "urlopen", urlopen)
-    assert find_woce().read_bytes() == b"profiles"
-    assert find_woce().read_bytes() == b"profiles"
+    assert find_woce().read_bytes() == WOCE_SITES.read_bytes()
+    assert find_woce().read_bytes() == WOCE_SITES.read_bytes()
     address = "raw.githubusercontent.com/JoyMonteiro/physical_oceanography/main/data/woce_sites.nc"
     assert asked == [f"https://{address}"]
 
 
-def test_broken_download_leaves_no_file(empty, monkeypatch, capsys):
-    monkeypatch.setattr(column_core, "urlopen",
-                        lambda url, **options: Reply(ConnectionError("line dropped")))
+@pytest.mark.parametrize("reply", [
+    ConnectionError("line dropped"),
+    IncompleteRead(b"CDF", 14000),      # the line dropped half-way
+    b"<html>Please log in to the network</html>",
+])
+def test_broken_download_leaves_no_file(empty, monkeypatch, capsys, reply):
+    monkeypatch.setattr(column_core, "urlopen", lambda url, **options: Reply(reply))
     with pytest.raises(Stopped):
         find_woce()
     assert "woce_sites.nc" in capsys.readouterr().out
@@ -202,32 +220,164 @@ def test_missing_forcing_stops_with_a_message(empty, capsys):
     assert capsys.readouterr().out.strip() == UPLOAD
 
 
-@pytest.mark.parametrize("uploads,found", [
-    ({"forcing_2011.nc": b"values"}, True),
-    ({"forcing_2011 (1).nc": b"values"}, True),  # a second download gets such a name
-    ({"notes.txt": b"wrong file"}, False),
-    ({}, False),                                 # the box was closed
-])
-def test_upload_box_on_colab(empty, monkeypatch, capsys, uploads, found):
+GOOD, CUT_SHORT, OTHER = "good", "cut short", "other"
+
+
+@pytest.fixture
+def colab(empty, monkeypatch, tmp_path):
+    """Pretend to be on Colab. Returns a function that says what the student will upload."""
     shutil.copy(WOCE_SITES, empty)
-    colab = types.ModuleType("google.colab")
-    colab.files = types.SimpleNamespace(upload=lambda: uploads)
-    monkeypatch.setitem(sys.modules, "google", types.ModuleType("google"))
-    monkeypatch.setitem(sys.modules, "google.colab", colab)
-    if found:
-        assert find_data()[1].read_bytes() == b"values"
-    else:
-        with pytest.raises(Stopped):
-            find_data()
-        assert UPLOAD in capsys.readouterr().out
-        assert not (empty / "forcing_2011.nc").exists()
+    good = write_forcing(tmp_path / "good.nc").read_bytes()
+    contents = {GOOD: good, CUT_SHORT: good[:len(good) // 2], OTHER: WOCE_SITES.read_bytes()}
+    boxes = []
+
+    def choose(uploads):
+        def upload():  # like Colab's: saves the files in the working folder, under free names
+            boxes.append(uploads)
+            for name, kind in uploads.items():
+                saved = empty / name
+                if saved.exists():
+                    saved = saved.with_stem(saved.stem + " (1)")
+                saved.write_bytes(contents[kind])
+            return {name: contents[kind] for name, kind in uploads.items()}
+
+        module = types.ModuleType("google.colab")
+        module.files = types.SimpleNamespace(upload=upload)
+        monkeypatch.setitem(sys.modules, "google", types.ModuleType("google"))
+        monkeypatch.setitem(sys.modules, "google.colab", module)
+
+    choose.boxes = boxes
+    choose.good = good
+    return choose
+
+
+@pytest.mark.parametrize("name", ["forcing_2011.nc", "forcing_2011 (1).nc", "data from sir.nc"])
+def test_good_upload_is_kept(colab, empty, name):
+    colab({name: GOOD})
+    assert find_data()[1].read_bytes() == colab.good
+    assert sorted(path.name for path in empty.iterdir()) == ["forcing_2011.nc", "woce_sites.nc"]
+    find_data()
+    assert len(colab.boxes) == 1  # the second time the file is there
+
+
+@pytest.mark.parametrize("uploads", [
+    {"forcing_2011.nc": CUT_SHORT}, {"forcing_2011 (1).nc": CUT_SHORT},
+    {"forcing_2011.nc": OTHER}, {"woce_sites.nc": OTHER}, {},
+])
+def test_bad_upload_is_not_kept(colab, empty, capsys, uploads):
+    colab(uploads)
+    with pytest.raises(Stopped):
+        find_data()
+    out = capsys.readouterr().out
+    assert UPLOAD in out
+    assert all(name in out for name in uploads)
+    assert [path.name for path in empty.iterdir()] == ["woce_sites.nc"]
+    colab({"forcing_2011.nc": GOOD})
+    assert find_data()[1].read_bytes() == colab.good  # the box came back
+
+
+@pytest.mark.parametrize("folder", ["data", "../data", "."])
+@pytest.mark.parametrize("name", ["forcing_2011.nc", "woce_sites.nc"])
+def test_unreadable_file_on_disk_is_named_and_left_alone(colab, empty, capsys, folder, name):
+    colab({"forcing_2011.nc": GOOD})
+    (empty / "woce_sites.nc").unlink()
+    (empty / folder).mkdir(exist_ok=True)
+    write_forcing(empty / folder / "forcing_2011.nc")
+    shutil.copy(WOCE_SITES, empty / folder)
+    bad = empty / folder / name
+    bad.write_bytes(b"not a data file")
+    with pytest.raises(Stopped):
+        find_data()
+    assert str(bad.resolve()) in capsys.readouterr().out
+    assert bad.read_bytes() == b"not a data file"
+    assert colab.boxes == []
+
+
+def test_a_good_file_is_found_behind_a_bad_one(empty):
+    (empty / "data").mkdir()
+    shutil.copy(WOCE_SITES, empty)
+    (empty / "data" / "forcing_2011.nc").write_bytes(b"not a data file")
+    write_forcing(empty / "forcing_2011 (1).nc")
+    assert find_data()[1].name == "forcing_2011 (1).nc"
+
+
+# ----------------------------------------------------------------- cells run out of order
+
+
+def run_cells(module, *parts):
+    """Run the code cells of notebook 08 that contain each of ``parts``, in this order."""
+    nb = build_08.build()
+    for part in parts:
+        exec(find_cell(nb, part).source, vars(module))
+
+
+MODEL, DATA, RULE = "#@title The model", "# Find the data", "def stir("
+FREE, DEEP, CHECK = "stir_const = 0.2 ", "upwelling = 1.0", "# Check your formula"
+
+
+@pytest.fixture
+def folder(empty):
+    """A working folder with the WOCE profiles and a made-up forcing file."""
+    shutil.copy(WOCE_SITES, empty)
+    write_forcing(empty / "forcing_2011.nc")
+    return empty
+
+
+def shorten(module):
+    """Runs of a few days, for tests that do not look at the depths."""
+    make, module.plot_year = module.make_forcing, lambda runs, place: None
+    module.make_forcing = lambda place, **options: make(place, **{**options, "years": 0.02})
+
+
+def stops_with(module, part, capsys):
+    """What a student reads when the cell that contains ``part`` stops gently."""
+    capsys.readouterr()
+    with pytest.raises(module.Stopped):
+        run_cells(module, part)
+    return capsys.readouterr().out
+
+
+def test_run_without_the_rule_cell(folder, module, capsys):
+    run_cells(module, MODEL, DATA)
+    shorten(module)
+    assert ("Run the cell in section 2, the mixing rule, first."
+            in stops_with(module, "runs[1] =", capsys))
+
+
+def test_model_cell_can_be_run_again(folder, module):
+    run_cells(module, MODEL, DATA, RULE, MODEL)
+    shorten(module)
+    module.run_column(module.places["North Atlantic"],
+                      module.make_forcing(module.places["North Atlantic"]), "energy",
+                      salinity=module.places["North Pacific"])
+    run_cells(module, "runs[1] =", MODEL)
+    shorten(module)
+    run_cells(module, "runs[2] =")
+
+
+@pytest.mark.parametrize("cell,needs", [("runs[2] =", 1), ("runs[3] =", 1), ("runs[4] =", 1)])
+def test_skipped_run(folder, module, capsys, cell, needs):
+    run_cells(module, MODEL, DATA, RULE)
+    shorten(module)
+    assert f'Run the cell of "Run {needs}" in section 3 first.' in stops_with(module, cell, capsys)
+
+
+def test_skipped_data_cell(module, capsys):
+    run_cells(module, MODEL, RULE)
+    for cell in ("each column is given", "runs[1] =", "runs[2] =", "runs[3] =", "runs[4] =", FREE):
+        assert "Find the data" in stops_with(module, cell, capsys)
+
+
+def test_check_cell_before_the_deep_column(module, capsys):
+    run_cells(module, MODEL, CHECK)
+    assert "Run the cell with the two knobs first." in capsys.readouterr().out
 
 
 def test_asking_for_a_place_before_the_data_are_found(capsys):
     with pytest.raises(Stopped):
         Places()["North Atlantic"]
     assert "Find the data" in capsys.readouterr().out
-    find_cell(build_08.build(), "# Find the data")  # the message names a cell that is there
+    find_cell(build_08.build(), DATA)  # the message names a cell that is there
 
 
 # ----------------------------------------------------------------- the plot
@@ -267,22 +417,33 @@ def test_plot_year(monkeypatch, capsys, lat, winter):
     plt.close("all")
 
 
+def test_plot_year_says_which_run_reached_the_bottom(monkeypatch, capsys):
+    monkeypatch.setattr(plt, "show", lambda: None)
+    place = Place("Test", 45.0, np.array([0.0, 1000]), np.array([15.0, 5]), np.array([35.0, 35]),
+                  np.zeros(12), np.full(12, 0.1), np.full(12, 50.0))
+    fine = column_core.run_column(place, make_forcing(place, years=1, dt=21600.0), "energy")
+    deep = column_core.run_column(place, make_forcing(place, years=1, dt=21600.0), "energy",
+                                  stir_const=100.0)
+    assert deep.hit_floor and not fine.hit_floor
+    capsys.readouterr()
+    plot_year({"fine": fine, "deep": deep}, place)
+    marked = [line for line in capsys.readouterr().out.splitlines() if "reached the bottom" in line]
+    assert len(marked) == 1 and marked[0].strip().startswith("deep")
+    legend = [text.get_text() for text in plt.gcf().axes[0].get_legend().get_texts()]
+    assert legend[0] == "fine" and "reached the bottom" in legend[1]
+    plt.close("all")
+
+
 # ----------------------------------------------------------------- notebook 08, run
-
-
-CLASS_RUNS = ["atlantic_run", "pacific_run", "swapped_run", "uniform_run"]
 
 
 @pytest.fixture(scope="module")
 def executed(tmp_path_factory):
-    if not FORCING.exists():
-        pytest.skip("data/forcing_2011.nc is not in the repository")
+    """The whole notebook, run on a made-up forcing file."""
     folder = tmp_path_factory.mktemp("run")
     shutil.copy(WOCE_SITES, folder)
-    shutil.copy(FORCING, folder)
-    nb = build_08.build()
-    nb.cells.append(new_code_cell(f"print([run.hit_floor for run in ({', '.join(CLASS_RUNS)})])"))
-    return execute(nb, folder)
+    write_forcing(folder / "forcing_2011.nc")
+    return execute(build_08.build(), folder)
 
 
 def test_08_runs_from_top_to_bottom(executed):
@@ -292,12 +453,31 @@ def test_08_runs_from_top_to_bottom(executed):
             assert output.get("name") != "stderr", output.text
     figures = [output for cell in executed.cells for output in cell.get("outputs", [])
                if "image/png" in output.get("data", {})]
-    assert len(figures) >= 6
+    assert len(figures) == 7
 
 
-def test_08_class_runs_stay_off_the_floor(executed):
-    assert printed(executed.cells[-1]).strip() == "[False, False, False, False]"
-    assert not any(FLOOR in printed(cell) for cell in executed.cells)
+@pytest.fixture(scope="module")
+def class_runs():
+    """Runs 1 to 4 as the notebook makes them, with the real forcing."""
+    if not FORCING.exists():
+        pytest.skip("data/forcing_2011.nc is not in the repository")
+    with pytest.MonkeyPatch.context() as patch:
+        module = types.ModuleType("class_cells")
+        patch.setitem(sys.modules, "class_cells", module)
+        run_cells(module, MODEL, RULE)
+        module.places = module.load_places(WOCE_SITES, FORCING)
+        module.plot_year = lambda runs, place: None
+        run_cells(module, "runs[1] =", "runs[2] =", "runs[3] =", "runs[4] =")
+        return module.runs
+
+
+def test_08_class_runs_stay_off_the_floor(class_runs):
+    assert [class_runs[number].hit_floor for number in (1, 2, 3, 4)] == [False] * 4
+
+
+def test_08_salt_matters_more_than_weather(class_runs):
+    _, pacific, weather, no_salt_layers = (class_runs[n].monthly_mld.max() for n in (1, 2, 3, 4))
+    assert abs(no_salt_layers - pacific) > abs(weather - pacific)
 
 
 def test_08_without_the_forcing_file(empty):
@@ -346,7 +526,7 @@ def test_08_deep_scale_is_the_ratio(empty, module, upwelling, mixing):
     assert module.ratio == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("upwelling,mixing", [(0.0, 1e-4), (0.1, 1e-3), (5.0, 1e-5)])
+@pytest.mark.parametrize("upwelling,mixing", [(0.0, 1e-4), (1.0, 1e-3), (0.1, 1e-3), (5.0, 1e-5)])
 def test_08_deep_column_at_the_ends_of_the_knobs(empty, module, capsys, upwelling, mixing):
     shutil.copy(WOCE_SITES, empty)
     exec(build_08.core_cells(["energy"])[0].source, vars(module))
@@ -354,4 +534,7 @@ def test_08_deep_column_at_the_ends_of_the_knobs(empty, module, capsys, upwellin
     with np.errstate(all="raise"):
         exec(set_knobs(deep.source, upwelling=upwelling, mixing=mixing), vars(module))
         exec(check.source, vars(module))
-    assert "nan" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "nan" not in out and "inf" not in out
+    too_long = "does not fit inside this 3000 m column"
+    assert (too_long in out) == (upwelling > 0 and mixing / (upwelling / 100 / 86400) > 3000)

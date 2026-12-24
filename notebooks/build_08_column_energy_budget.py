@@ -27,6 +27,15 @@ CORE = HERE / "column_core.py"
 OUT = HERE / "08_column_energy_budget.ipynb"
 
 
+# Added to the collapsed cell: what the other cells share. They are here from the start, so that a
+# cell run too early can say what is missing, and they survive running the collapsed cell again.
+SHARED = """
+
+places = globals().get("places", Places())  # filled by the cell "Find the data"
+runs = globals().get("runs", Runs())        # filled by the runs of section 3
+"""
+
+
 def md(text):
     return new_markdown_cell(text.strip("\n"))
 
@@ -55,7 +64,7 @@ def core_cells(rules):
             section.append(line)
     title = '#@title The model (run this cell; you do not need to read it) { display-mode: "form" }\n'
     plumbing = re.sub(r"\n{4,}", "\n\n\n", "\n".join(hidden).strip("\n"))
-    return [code(title + plumbing, form=True)] + [code("\n".join(visible[rule])) for rule in rules]
+    return [code(title + plumbing + SHARED, form=True)] + [code("\n".join(visible[rule])) for rule in rules]
 
 
 INTRO = r"""
@@ -90,7 +99,6 @@ salinity at a few places, and the heating, wind and mixed-layer depth of 2011. I
 
 DATA = """
 # Find the data
-places = Places()  # empty until both files are found
 places = load_places(*find_data())
 print("Ready. The places are:", ", ".join(places))
 """
@@ -223,8 +231,8 @@ think so because ...
 
 ATLANTIC_RUN = """
 atlantic = places["North Atlantic"]
-atlantic_run = run_column(atlantic, make_forcing(atlantic), "energy")
-plot_year({"North Atlantic": atlantic_run}, atlantic)
+runs[1] = run_column(atlantic, make_forcing(atlantic), "energy")
+plot_year({"North Atlantic": runs[1]}, atlantic)
 """
 
 ATLANTIC_DIFFER = r"""
@@ -248,8 +256,8 @@ Compared with the Atlantic column, the Pacific one will be deepest at about ... 
 
 PACIFIC_RUN = """
 pacific = places["North Pacific"]
-pacific_run = run_column(pacific, make_forcing(pacific), "energy")
-plot_year({"North Atlantic (run 1)": atlantic_run, "North Pacific": pacific_run}, pacific)
+runs[2] = run_column(pacific, make_forcing(pacific), "energy")
+plot_year({"North Atlantic (run 1)": runs[1], "North Pacific": runs[2]}, pacific)
 """
 
 PACIFIC_DIFFER = r"""
@@ -262,7 +270,8 @@ PACIFIC_DIFFER = r"""
 SWAP = r"""
 ### Run 3. Pacific water, Atlantic weather
 
-Now test one possible reason. Keep the Pacific's water, but give it the Atlantic's heating and wind.
+Now test one possible reason. Keep the Pacific's water, but give it the Atlantic's heating and wind. The steady
+source that stands in for currents (section 1) then changes too: it becomes the Atlantic's.
 """
 
 SWAP_GAPS = r"""
@@ -272,10 +281,10 @@ be about ... m.
 
 SWAP_RUN = """
 pacific, atlantic = places["North Pacific"], places["North Atlantic"]
-swapped_run = run_column(pacific, make_forcing(atlantic), "energy")
-plot_year({"North Atlantic (run 1)": atlantic_run,
-           "North Pacific (run 2)": pacific_run,
-           "Pacific water, Atlantic weather": swapped_run}, pacific)
+runs[3] = run_column(pacific, make_forcing(atlantic), "energy")
+plot_year({"North Atlantic (run 1)": runs[1],
+           "North Pacific (run 2)": runs[2],
+           "Pacific water, Atlantic weather": runs[3]}, pacific)
 """
 
 SWAP_DIFFER = r"""
@@ -299,10 +308,10 @@ With the same salinity at all depths, the Pacific layer will be deepest at about
 
 UNIFORM_RUN = """
 pacific = places["North Pacific"]
-uniform_run = run_column(pacific, make_forcing(pacific), "energy", salinity="uniform")
-plot_year({"North Atlantic (run 1)": atlantic_run,
-           "North Pacific (run 2)": pacific_run,
-           "Pacific, same salinity at all depths": uniform_run}, pacific)
+runs[4] = run_column(pacific, make_forcing(pacific), "energy", salinity="uniform")
+plot_year({"North Atlantic (run 1)": runs[1],
+           "North Pacific (run 2)": runs[2],
+           "Pacific, same salinity at all depths": runs[4]}, pacific)
 """
 
 UNIFORM_DIFFER = r"""
@@ -311,6 +320,8 @@ UNIFORM_DIFFER = r"""
 - Compare with your prediction, and with what the change of weather did in run 3.
 - Use the budget from section 2. Which part of it did you change here? Which parts did you change in run 3?
 - In which months does the change matter, and in which does it make no difference? Why?
+- Without its salt layers, the Pacific column goes deeper than the Atlantic one. Why? The figure at the start of
+  section 3 may help.
 
 **Put it together.** Fill in the table. The lines printed under each plot have the numbers.
 
@@ -367,7 +378,7 @@ plot_year({f"{place}, as it is": as_it_is, "with your knobs": my_run}, here)
 FREE_DIFFER = r"""
 **How does it differ?** Did the knob do what you expected, and in which season? Compare your run with the run as it
 is, and then both with the map. If the notebook warns that the layer reached the bottom of the column, the column
-is too short for that run, so do not trust the depth.
+is too short for that run, so do not trust the depth. The plot marks which run it was.
 
 *Double-click here and write:* I changed ... because I wanted to know ... I expected ... I found ...
 """
@@ -377,9 +388,11 @@ DEEP = r"""
 
 *This section stands on its own. You need only the first cell of "Set up", the one called "The model".*
 
-Now go below 1000 m. No sunlight and no stirring by the wind reach this far down. Cold water sinks near the
-poles, spreads out along the bottom, and has to come up again somewhere. In this column it rises slowly at every
-depth. This is **upwelling**.
+Now go below 1000 m. No sunlight reaches this far down, and the wind does not stir this water directly. The mixing
+here is weak and comes mostly from waves inside the ocean.
+
+Cold water sinks near the poles, spreads out along the bottom, and has to come up again somewhere. In this column
+it rises slowly at every depth. This is **upwelling**.
 
 - Upwelling carries cold water up from below.
 - Mixing carries heat down from the warmer water above.
@@ -432,7 +445,7 @@ if steepness.min() < np.exp(-1):
     print(f"The curve is 37% as steep {scale:.0f} m further down.")
 else:
     scale = np.inf
-    print("The curve never gets that much less steep between 1000 m and 4000 m.")
+    print("The curve is still steeper than that at 4000 m: the distance is longer than this column.")
 """
 
 DEEP_DIFFER = r"""
@@ -454,13 +467,18 @@ prints.
 
 DEEP_CHECK = """
 # Check your formula, for the knobs you ran last.
-speed = upwelling / 100 / 86400  # cm/day into m/s
-if speed == 0:
+if "scale" not in globals():
+    print("Run the cell with the two knobs first.")
+elif upwelling == 0:
     print("Without upwelling there is nothing to divide by. What does the curve look like?")
 else:
+    speed = upwelling / 100 / 86400  # cm/day into m/s
     ratio = mixing / speed
     print(f"mixing / upwelling:       {ratio:.0f} m")
-    print(f"distance from the curve:  {scale:.0f} m")
+    if np.isfinite(scale):
+        print(f"distance from the curve:  {scale:.0f} m")
+    else:
+        print("distance from the curve:  it does not fit inside this 3000 m column")
 """
 
 DEEP_END = r"""

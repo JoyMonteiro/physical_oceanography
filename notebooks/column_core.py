@@ -9,6 +9,7 @@ collapsed cell that runs first.
 
 import sys
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -31,6 +32,8 @@ STORM_MEMORY = 2 * 86400.0   # s
 
 WOCE_URL = ("https://raw.githubusercontent.com/JoyMonteiro/physical_oceanography/"
             "main/data/woce_sites.nc")
+PLACES = ("North Atlantic", "North Pacific", "Arabian Sea", "Bay of Bengal", "Southeast Pacific",
+          "South of Indian Ocean")  # in both data files
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
           "September", "October", "November", "December")
 
@@ -38,7 +41,8 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 #     rule(T, S, state, dz, dt, stress, lat, stir_const)
 # and changes T and S in place. state is a dict, empty at the start of a run, where a rule
 # keeps whatever it carries from step to step. stress is complex (east + 1j north), N/m2.
-RULES = {}
+# In a notebook this line may run twice: rules that are already there stay.
+RULES = globals().get("RULES", {})
 
 
 def density(T, S):
@@ -176,6 +180,13 @@ class Places(dict):
         raise KeyError(f"no place called {name!r}; the places are: {', '.join(self)}")
 
 
+class Runs(dict):
+    """Runs by number, for a notebook. Asking for one that is not there says which cell to run."""
+
+    def __missing__(self, number):
+        _stop(f'Run {number} is not there yet. Run the cell of "Run {number}" in section 3 first.')
+
+
 @dataclass
 class Place:
     name: str
@@ -208,28 +219,79 @@ class Run:
     hit_floor: bool          # True if the mixed layer ever reached the bottom
 
 
-def _look_for(name):
-    """Path of a data file in data/, ../data/ or the working folder; None if it is in none."""
-    for folder in ("data", "../data", "."):
-        path = Path(folder, name)
-        if path.is_file():
+def _holds(path, variables, dim, names):
+    """True if the file opens and has these variables, and these names along ``dim``."""
+    try:
+        with xr.open_dataset(path) as ds:
+            ds.load()
+            return set(variables) <= set(ds.variables) and set(names) <= set(ds[dim].values)
+    except Exception:  # noqa: BLE001  (the error depends on where the damage is)
+        return False
+
+
+def _is_woce(path):
+    return _holds(path, ("theta", "salinity"), "site", (*PLACES, "Subtropical North Pacific"))
+
+
+def _is_forcing(path):
+    return _holds(path, ("heating", "stress", "mld", "lat"), "place", PLACES)
+
+
+def _look_for(pattern, is_right):
+    """First right file in data/, ../data/ or the working folder; None if there is no such file.
+
+    If there are files but none is right, the cell stops and names them. They are not removed:
+    they may be somebody's only copy.
+    """
+    found = [path for folder in ("data", "../data", ".") for path in sorted(Path(folder).glob(pattern))]
+    for path in found:
+        if is_right(path):
             return path
+    if found:
+        _stop(f"Cannot use {' or '.join(str(path.resolve()) for path in found)}: it is damaged, "
+              "or it is not the right file. Delete or replace it, then run this cell again.")
     return None
 
 
 def find_woce():
     """Path of woce_sites.nc, which is fetched from the public repository if it is not here."""
-    path = _look_for("woce_sites.nc")
+    path = _look_for("woce_sites.nc", _is_woce)
     if path is None:
+        path = Path("woce_sites.nc")
         try:
             with urlopen(WOCE_URL, timeout=30) as reply:
                 content = reply.read()
-        except OSError as error:
-            _stop(f"Could not fetch woce_sites.nc ({error}). "
-                  "Check the internet connection, then run this cell again.")
-        path = Path("woce_sites.nc")
-        path.write_bytes(content)
+        except (OSError, HTTPException) as error:
+            problem = error
+        else:
+            path.write_bytes(content)
+            if _is_woce(path):
+                return path
+            path.unlink()
+            problem = "something else came back"
+        _stop(f"Could not fetch woce_sites.nc ({problem}). "
+              "Check the internet connection, then run this cell again.")
     return path
+
+
+def _upload_forcing():
+    """Show Colab's upload box. Keeps the forcing file, whatever its name was; else None."""
+    from google.colab import files
+
+    print("Choose the file forcing_2011.nc (your teacher will share it).")
+    before = set(Path().iterdir())
+    uploads = files.upload()
+    for path in set(Path().iterdir()) - before:  # Colab saves what it receives; we save it below
+        if path.is_file() and path.read_bytes() in uploads.values():
+            path.unlink()
+    path = Path("forcing_2011.nc")  # not there yet, or the box would not have been shown
+    for name, content in uploads.items():
+        path.write_bytes(content)
+        if _is_forcing(path):
+            return path
+        path.unlink()
+        print(f"{name} is damaged, or it is not the right file, so it was not kept.")
+    return None
 
 
 def find_data():
@@ -239,16 +301,9 @@ def find_data():
     cell stops with a message.
     """
     woce = find_woce()
-    path = _look_for("forcing_2011.nc")
+    path = _look_for("forcing_2011*.nc", _is_forcing)  # a second download is "forcing_2011 (1).nc"
     if path is None and "google.colab" in sys.modules:
-        from google.colab import files
-
-        print("Choose the file forcing_2011.nc (your teacher will share it).")
-        for name, content in files.upload().items():
-            # A browser that downloads the file twice calls the second one "forcing_2011 (1).nc".
-            if name.startswith("forcing_2011") and name.endswith(".nc"):
-                path = Path("forcing_2011.nc")
-                path.write_bytes(content)
+        path = _upload_forcing()
     if path is None:
         _stop("Upload forcing_2011.nc (your teacher will share it), then run this cell again.")
     return woce, path
@@ -326,6 +381,9 @@ def run_column(profile, forcing, rule, *, fresh_lid=0.0, salinity=None,
     (number of days, number of layers): one profile a day over the last year, the last of them
     at the end of the run, on the days in ``profile_day``.
     """
+    if not RULES:
+        _stop("The column has no mixing rule yet. "
+              "Run the cell in section 2, the mixing rule, first.")
     if rule not in RULES:
         raise ValueError(f"unknown rule {rule!r}; choose from: {', '.join(sorted(RULES))}")
     if not 0 <= fresh_lid <= 2:
@@ -336,10 +394,10 @@ def run_column(profile, forcing, rule, *, fresh_lid=0.0, salinity=None,
     T = np.interp(depth, profile.depth, profile.T)
     if salinity is None:
         S = np.interp(depth, profile.depth, profile.S)
-    elif isinstance(salinity, Place):
-        S = np.interp(depth, salinity.depth, salinity.S)
-    elif salinity == "uniform":
+    elif isinstance(salinity, str) and salinity == "uniform":
         S = np.full_like(depth, profile.S[0])
+    elif hasattr(salinity, "S"):  # a Place, also one made before this cell was run again
+        S = np.interp(depth, salinity.depth, salinity.S)
     else:
         raise ValueError(f'salinity must be a Place or "uniform", not {salinity!r}')
     S[depth < LID_DEPTH] -= fresh_lid
@@ -392,8 +450,9 @@ def plot_year(runs, place):
 
     ``runs`` is a dict of Run by name. The top panel has the mixed-layer depth: monthly means
     (thick) and single days (thin). Below it are the profiles in the middle of March and of
-    September.
+    September. Runs that reached the bottom of the column are marked.
     """
+    runs = {name + " (reached the bottom)" * run.hit_floor: run for name, run in runs.items()}
     # Colours that colour-blind readers can tell apart.
     looks = [("#0072B2", "-", "o"), ("#D55E00", "--", "^"), ("#009E73", "-.", "D"),
              ("#CC79A7", (0, (5, 1, 1, 1, 1, 1)), "v")]
