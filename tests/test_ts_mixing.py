@@ -1,0 +1,454 @@
+"""Notebook 10, T-S mixing: the formulas, the figures and messages, and a run from top to bottom."""
+
+import re
+import shutil
+import subprocess
+import sys
+import types
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import build_08_column_energy_budget as build_08
+import build_10_ts_mixing as build_10
+import column_core
+import gsw
+import matplotlib.pyplot as plt
+import nbformat
+import numpy as np
+import pytest
+from build_10_ts_mixing import (
+    TS_PLACES,
+    linear_sigma0,
+    load_profiles,
+    mix,
+    to_teos,
+)
+from test_column_notebooks import (
+    ROOT,
+    WOCE_SITES,
+    Reply,
+    execute,
+    find_cell,
+    printed,
+    set_knobs,
+)
+
+NOTEBOOK_10 = ROOT / "notebooks" / "10_ts_mixing.ipynb"
+
+TOOLS, FORMULAS, DATA = "#@title The tools", "def linear_sigma0(", "# Find the data"
+CHOOSE, MIX, COMPARE = "temperature_1 = ", "0.5 is half and half", "tangent_at = "
+PACIFIC, DEEP_SALT, SHALLOW_SALT = "oyashio_depth = ", "aden_depth = ", "place_1 = "
+PACIFIC_LOOK = 'show_profiles(profiles, "Subtropical'
+ARABIAN_LOOK = 'show_profiles(profiles, "Northern'
+SETUP = (TOOLS, FORMULAS, DATA)
+LESSONS = (CHOOSE, MIX, COMPARE, PACIFIC_LOOK, PACIFIC, ARABIAN_LOOK, DEEP_SALT, SHALLOW_SALT)
+
+COLD = to_teos(2.0, 34.0, 30, 330)
+WARM = to_teos(16.0, 36.9, 30, 330)
+HALF = mix(COLD, WARM, 0.5)
+
+
+# ----------------------------------------------------------------- the formulas
+
+
+def test_cabbeling_gain():
+    ends = (gsw.sigma0(*COLD) + gsw.sigma0(*WARM)) / 2
+    assert gsw.sigma0(*HALF) - ends == pytest.approx(0.282, abs=0.005)
+
+
+def test_ends_nearly_equal():
+    sigma_cold, sigma_warm = gsw.sigma0(*COLD), gsw.sigma0(*WARM)
+    assert sigma_cold == pytest.approx(27.17, abs=0.01)
+    assert sigma_warm == pytest.approx(27.21, abs=0.01)
+    assert abs(sigma_warm - sigma_cold) < 0.05
+
+
+@pytest.mark.parametrize("tangent_at", [0.0, 0.5, 1.0])
+def test_linear_has_no_gain(tangent_at):
+    tangent = mix(COLD, WARM, tangent_at)
+    ends = (linear_sigma0(*COLD, *tangent) + linear_sigma0(*WARM, *tangent)) / 2
+    assert abs(linear_sigma0(*HALF, *tangent) - ends) < 1e-10
+
+
+@pytest.mark.parametrize("point", [COLD, HALF, WARM])
+def test_linear_touches_the_real_formula(point):
+    assert linear_sigma0(*point, *point) == gsw.sigma0(*point)
+    for step in ((0.01, 0), (0, 0.01)):  # and it has the same slopes there
+        a, b = [(point[0] + sign * step[0], point[1] + sign * step[1]) for sign in (1, -1)]
+        real = gsw.sigma0(*a) - gsw.sigma0(*b)
+        assert linear_sigma0(*a, *point) - linear_sigma0(*b, *point) == pytest.approx(real, rel=1e-4)
+
+
+def test_mixing_conserves_salt_and_heat():
+    kg_cold, kg_warm = 3.0, 1.25
+    mixture = mix(COLD, WARM, kg_warm / (kg_cold + kg_warm))
+    for before_cold, before_warm, after in zip(COLD, WARM, mixture):  # salt, then heat
+        assert (kg_cold + kg_warm) * after == pytest.approx(
+            kg_cold * before_cold + kg_warm * before_warm, rel=1e-14)
+
+
+def test_to_teos():
+    SA, CT = to_teos(2.0, 34.0, 30, 330)
+    assert SA == pytest.approx(gsw.SA_from_SP(34.0, 0, 330, 30), abs=1e-12)
+    assert CT == pytest.approx(gsw.CT_from_pt(SA, 2.0), abs=1e-12)
+    deep = to_teos(2.0, 34.0, 30, 180, depth=1000)[0]
+    assert deep == pytest.approx(gsw.SA_from_SP(34.0, gsw.p_from_z(-1000, 30), 180, 30), abs=1e-12)
+
+
+# ----------------------------------------------------------------- the file
+
+
+def test_committed_notebook_is_the_built_one():
+    built = nbformat.writes(build_10.build())
+    assert NOTEBOOK_10.read_text() == built + "\n" * (not built.endswith("\n"))
+
+
+def test_committed_notebook_has_no_outputs():
+    code = [cell for cell in nbformat.read(NOTEBOOK_10, as_version=4).cells if cell.cell_type == "code"]
+    assert len(code) == len(SETUP) + len(LESSONS)
+    for cell in code:
+        assert cell.outputs == [] and cell.execution_count is None
+
+
+@pytest.mark.parametrize("word", [r"\bcards?\b", "2011", "forcing", "Coriolis", "def stir", "run_column"])
+def test_words_that_do_not_belong(word):
+    for cell in build_10.build().cells:
+        assert not re.search(word, cell.source, re.IGNORECASE)
+
+
+def test_woce_finder_is_the_one_of_notebook_08():
+    tools = find_cell(build_10.build(), TOOLS).source
+    model = build_08.core_cells(["energy"])[0].source
+    for name in ("find_woce", "_look_for", "_is_woce", "_holds", "_stop"):
+        source = re.search(rf"def {name}\(.*?(?=\n\n\n)", tools, re.DOTALL)[0]
+        assert source in model
+
+
+# ----------------------------------------------------------------- cells, one at a time
+
+
+@pytest.fixture
+def cells(tmp_path, monkeypatch):
+    """Runs the cells that contain the given texts, in this order, in a folder with the data."""
+    folder = tmp_path / "work" / "notebooks"
+    folder.mkdir(parents=True)
+    monkeypatch.chdir(folder)
+    shutil.copy(WOCE_SITES, folder)
+    monkeypatch.setattr(plt, "show", lambda: None)
+    space = types.ModuleType("notebook_cells")
+    monkeypatch.setitem(sys.modules, "notebook_cells", space)
+    nb = build_10.build()
+
+    def run(*parts, **knobs):
+        plt.close("all")
+        for part in parts:
+            exec(set_knobs(find_cell(nb, part).source, **knobs), vars(space))
+
+    run.space, run.folder = space, folder
+    yield run
+    plt.close("all")
+
+
+def numbers(out, label):
+    """The numbers at the end of the line of the table that starts with ``label``."""
+    line = next(line for line in out.splitlines() if line.startswith(label))
+    return [float(word) for word in line[len(label):].split() if re.fullmatch(r"-?\d+\.\d+", word)]
+
+
+@pytest.mark.parametrize("lesson", LESSONS)
+def test_each_section_needs_only_the_setup(cells, lesson):
+    cells(*SETUP)
+    cells(lesson)
+    assert len(plt.get_fignums()) == 1
+
+
+@pytest.mark.parametrize("lesson", (DATA, *LESSONS))
+def test_tools_cell_skipped(cells, capsys, lesson):
+    cells(lesson)
+    assert "Set up" in capsys.readouterr().out
+    assert not plt.get_fignums()
+
+
+def stops(cells, capsys, *parts, **knobs):
+    """What a student reads when a cell stops gently."""
+    capsys.readouterr()
+    with pytest.raises(cells.space.Stopped):
+        cells(*parts, **knobs)
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lesson", (DATA, MIX, COMPARE))
+def test_formulas_cell_skipped(cells, capsys, lesson):
+    cells(TOOLS)
+    assert "three formulas" in stops(cells, capsys, lesson)
+
+
+@pytest.mark.parametrize("lesson", (PACIFIC_LOOK, PACIFIC, ARABIAN_LOOK, DEEP_SALT, SHALLOW_SALT))
+def test_data_cell_skipped(cells, capsys, lesson):
+    cells(TOOLS, FORMULAS)
+    assert "Find the data" in stops(cells, capsys, lesson)
+
+
+def test_setup_cells_can_be_run_again(cells, capsys):
+    cells(*SETUP)
+    cells(CHOOSE, temperature_1=5.0)
+    cells(TOOLS, PACIFIC)
+    capsys.readouterr()
+    cells(TOOLS, MIX)
+    assert "5 °C" in capsys.readouterr().out  # the chosen waters are still there
+    cells(FORMULAS, DATA, TOOLS, COMPARE, SHALLOW_SALT)
+
+
+KNOBS = {
+    CHOOSE: dict(temperature_1=(0, 30), salinity_1=(30, 40), temperature_2=(0, 30), salinity_2=(30, 40)),
+    MIX: dict(share=(0, 1)),
+    COMPARE: dict(share=(0, 1), tangent_at=(0, 1)),
+    PACIFIC: dict(oyashio_depth=(0, 1500), kuroshio_depth=(0, 1500), share=(0, 1)),
+    DEEP_SALT: dict(aden_depth=(0, 1500), southern_depth=(0, 1500), share=(0, 1)),
+    SHALLOW_SALT: dict(depth_1=(0, 1500), depth_2=(0, 1500), share=(0, 1), compare_depth=(0, 1500)),
+}
+RANGES = [(lesson, knob, ends) for lesson, knobs in KNOBS.items() for knob, ends in knobs.items()]
+
+
+@pytest.mark.parametrize("lesson,knob,ends", RANGES)
+def test_ends_of_each_knob(cells, capsys, lesson, knob, ends):
+    cells(*SETUP)
+    low, high = ends
+    line = re.search(rf"(?m)^{knob} = .*$", find_cell(build_10.build(), lesson).source)[0]
+    assert f"({low} to {high})" in line  # the range that the student reads
+    capsys.readouterr()
+    for value in ends:
+        with np.errstate(all="raise"):
+            cells(lesson, **{knob: value})
+            if lesson == CHOOSE:  # the choice is carried into the next two sections
+                cells(MIX, COMPARE)
+        plt.gcf().canvas.draw()
+    out = capsys.readouterr().out
+    assert "nan" not in out and "inf" not in out and "-0.000" not in out
+    step = 0.1 * (high - low)
+    for value in (low - step, high + step, "a lot"):
+        message = stops(cells, capsys, lesson, **{knob: value})
+        assert knob in message and f"{low} to {high}" in message
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), None, "0.5"])
+def test_check_refuses_what_is_not_a_number(value, capsys):
+    with pytest.raises(column_core.Stopped):
+        build_10.check("share", value, 0, 1)
+    assert "share has to be a number from 0 to 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("one,two", [
+    ((0, 30), (30, 40)), ((0, 40), (30, 30)), ((0, 30), (0, 40)), ((30, 35), (30, 35)),
+])
+def test_corners_of_the_two_waters(cells, capsys, one, two):
+    cells(*SETUP)
+    cells(CHOOSE, temperature_1=one[0], salinity_1=one[1], temperature_2=two[0], salinity_2=two[1])
+    for tangent_at in (0, 1):
+        capsys.readouterr()
+        cells(MIX, share=0.5)
+        cells(COMPARE, tangent_at=tangent_at)
+        plt.gcf().canvas.draw()
+        out = capsys.readouterr().out
+        assert "nan" not in out and "-0.000" not in out
+        assert numbers(out, "mixture minus average")[-1] == 0  # the linear formula
+
+
+@pytest.mark.parametrize("knob", ["place_1", "place_2", "compare_place"])
+def test_places_of_the_shallow_run(cells, capsys, knob):
+    cells(*SETUP)
+    for place in ("Northern Arabian Sea", "Southern Arabian Sea", "Gulf of Aden"):
+        cells(SHALLOW_SALT, **{knob: place})
+    message = stops(cells, capsys, SHALLOW_SALT, **{knob: "Gulf of Eden"})
+    assert "Gulf of Eden" in message and "Gulf of Aden" in message
+
+
+def test_a_bad_choice_does_not_replace_the_waters(cells, capsys):
+    cells(*SETUP)
+    stops(cells, capsys, CHOOSE, temperature_1=99.0)
+    cells(MIX)
+    assert "2 °C" in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------- numbers a student reads
+
+
+def test_class_numbers(cells, capsys):
+    cells(*SETUP)
+    capsys.readouterr()
+    cells(COMPARE)
+    out = capsys.readouterr().out
+    gain, linear_gain = numbers(out, "mixture minus average")
+    assert gain == pytest.approx(0.282, abs=0.001) and linear_gain == 0
+    real, linear = numbers(out, "mixture ")[-2:]
+    assert real == linear == pytest.approx(27.474, abs=0.001)  # the tangent is taken here
+
+
+def test_uneven_shares(cells, capsys):
+    cells(*SETUP)
+    capsys.readouterr()
+    cells(COMPARE, share=0.2)
+    out = capsys.readouterr().out
+    average = 0.8 * gsw.sigma0(*COLD) + 0.2 * gsw.sigma0(*WARM)
+    assert numbers(out, "average of the two")[0] == pytest.approx(average, abs=0.001)
+    assert numbers(out, "mixture ")[0] == pytest.approx(mix(COLD, WARM, 0.2)[1], abs=0.01)
+
+
+def ocean_mixture(first, second, share):
+    profiles = load_profiles(WOCE_SITES)
+    a, b = profiles[first[0]].at(first[1]), profiles[second[0]].at(second[1])
+    return a, b, mix(a, b, share)
+
+
+@pytest.mark.parametrize("depths,share", [((0, 0), 0.5), ((50, 0), 0.0), ((125, 500), 0.7)])
+def test_pacific_table(cells, capsys, depths, share):
+    cells(*SETUP)
+    capsys.readouterr()
+    cells(PACIFIC, oyashio_depth=depths[0], kuroshio_depth=depths[1], share=share)
+    out = capsys.readouterr().out
+    a, b, mixture = ocean_mixture(("Oyashio", depths[0]), ("Kuroshio Extension", depths[1]), share)
+    shared = (1 - share) * gsw.sigma0(*a) + share * gsw.sigma0(*b)
+    np.testing.assert_allclose(numbers(out, "mixture "), [mixture[1], mixture[0], gsw.sigma0(*mixture),
+                                                          shared], atol=0.0051)
+    # no straight-line formula makes a mixture heavier than both waters
+    heaviest = re.search(r"linear formula: (\S+) kg", out)
+    assert float(heaviest[1]) == pytest.approx(max(gsw.sigma0(*a), gsw.sigma0(*b)), abs=0.0051)
+    minimum = numbers(out, "salinity minimum")
+    np.testing.assert_allclose(minimum[:3], [6.71, 34.22, 26.716], atol=0.0051)
+
+
+def test_the_salinity_minimum_is_at_600_m():
+    profile = load_profiles(WOCE_SITES)["Subtropical North Pacific"]
+    assert profile.depth[np.nanargmin(profile.SA)] == 600
+
+
+def test_profiles_the_text_describes():
+    """What sections 4 and 5 say about the measurements, or take for granted in a question."""
+    profiles = load_profiles(WOCE_SITES)
+    assert set(profiles) == set(TS_PLACES)
+    oyashio, north, south, aden = (profiles[name] for name in (
+        "Oyashio", "Northern Arabian Sea", "Southern Arabian Sea", "Gulf of Aden"))
+    top = oyashio.depth <= 1000
+    assert oyashio.depth[top][np.argmin(oyashio.CT[top])] == 100
+    # the top 50 m of the north is saltier than any water of the other two places, and so is 250 m
+    # saltier than the water above and below it
+    saltiest = max(np.nanmax(south.SA), np.nanmax(aden.SA))
+    assert north.SA[north.depth <= 50].min() > saltiest
+    assert north.at(250)[0] > max(north.at(175)[0], north.at(400)[0], saltiest)
+    assert south.depth[np.nanargmax(south.SA)] == 75
+    assert south.at(600)[0] - south.at(350)[0] == pytest.approx(0.035, abs=0.005)
+
+
+def test_the_share_that_matches_the_north_at_700_m():
+    """The question in section 5 has an answer: salinity and temperature can match together."""
+    a, b, _ = ocean_mixture(("Southern Arabian Sea", 700), ("Gulf of Aden", 700), 0)
+    target = load_profiles(WOCE_SITES)["Northern Arabian Sea"].at(700)
+    share = (target[0] - a[0]) / (b[0] - a[0])
+    assert 0.4 < share < 0.55
+    assert mix(a, b, share)[1] == pytest.approx(target[1], abs=0.2)
+
+
+def test_waters_the_text_asks_for():
+    """Every search in the text can succeed, and the sensitivities it quotes are right."""
+    def gain(a, b):
+        return gsw.sigma0(*mix(a, b, 0.5)) - (gsw.sigma0(*a) + gsw.sigma0(*b)) / 2
+
+    a, b = to_teos(0.0, 31.0, 30, 330), to_teos(22.0, 36.0, 30, 330)
+    assert abs(gsw.sigma0(*a) - gsw.sigma0(*b)) < 0.1 and gain(a, b) > 0.5
+    for warmth, change in ((25, 0.30), (1, 0.07)):
+        a, b = (to_teos(warmth + half, 35.0, 30, 330) for half in (-0.5, 0.5))
+        assert gsw.sigma0(*a) - gsw.sigma0(*b) == pytest.approx(change, abs=0.006)
+    # section 4: two waters lighter than the salinity minimum, and a heavier mixture
+    a, b, mixture = ocean_mixture(("Oyashio", 125), ("Kuroshio Extension", 500), 0.6)
+    star = gsw.sigma0(*load_profiles(WOCE_SITES)["Subtropical North Pacific"].at(600))
+    assert max(gsw.sigma0(*a), gsw.sigma0(*b)) < star < gsw.sigma0(*mixture)
+
+
+# ----------------------------------------------------------------- gsw and the data file
+
+
+@pytest.fixture
+def no_gsw(cells, monkeypatch):
+    """gsw is missing. Returns a function that sets what a pretended pip does, and its calls."""
+    monkeypatch.setitem(sys.modules, "gsw", None)  # makes "import gsw" fail
+    calls = []
+
+    def choose(works):
+        def run(command, **options):
+            calls.append(command)
+            if works:
+                monkeypatch.setitem(sys.modules, "gsw", gsw)
+            return subprocess.CompletedProcess(command, 0 if works else 1, "", "no network")
+
+        monkeypatch.setattr(subprocess, "run", run)
+        return calls
+
+    return choose
+
+
+def test_gsw_is_installed_when_missing(cells, no_gsw, capsys):
+    calls = no_gsw(works=True)
+    cells(*SETUP)
+    assert calls == [[sys.executable, "-m", "pip", "install", "-q", "gsw"]]
+    assert "Installing gsw" in capsys.readouterr().out
+    assert cells.space.gsw is gsw
+    cells(TOOLS)
+    assert len(calls) == 1
+
+
+def test_gsw_cannot_be_installed(cells, no_gsw, capsys):
+    calls = no_gsw(works=False)
+    with pytest.raises(BaseException) as stopped:
+        cells(TOOLS)
+    assert type(stopped.value).__name__ == "Stopped"
+    out = capsys.readouterr().out
+    assert "Could not install gsw" in out and "run this cell again" in out
+    assert len(calls) == 1
+
+
+def test_gsw_is_not_installed_when_present(cells, monkeypatch, capsys):
+    monkeypatch.setattr(subprocess, "run", lambda *args, **options: pytest.fail("pip was called"))
+    cells(TOOLS)
+    assert "Installing" not in capsys.readouterr().out
+
+
+def test_missing_data_file(cells, monkeypatch, capsys):
+    (cells.folder / "woce_sites.nc").unlink()
+    cells(TOOLS, FORMULAS)
+    cells.space.urlopen = lambda url, **options: Reply(ConnectionError("line dropped"))
+    assert "Could not fetch woce_sites.nc" in stops(cells, capsys, DATA)
+    asked = []
+
+    def urlopen(url, **options):
+        asked.append(url)
+        return Reply(WOCE_SITES.read_bytes())
+
+    cells.space.urlopen = urlopen
+    cells(DATA, PACIFIC)
+    assert asked == [column_core.WOCE_URL]
+
+
+# ----------------------------------------------------------------- the whole notebook
+
+
+def test_notebook_runs(tmp_path):
+    shutil.copy(WOCE_SITES, tmp_path)
+    nb = execute(build_10.build(), tmp_path)
+    outputs = [output for cell in nb.cells for output in cell.get("outputs", [])]
+    assert not [output for output in outputs if output.output_type == "error"]
+    assert not [output.text for output in outputs if output.get("name") == "stderr"]
+    assert len([output for output in outputs if "image/png" in output.get("data", {})]) == len(LESSONS)
+    assert "Set up" not in "".join(printed(cell) for cell in nb.cells)
+
+
+def test_notebook_without_its_data_cell(tmp_path):
+    """In a real kernel, a cell that stops shows its message and no traceback."""
+    nb = build_10.build()
+    nb.cells.remove(find_cell(nb, DATA))
+    nb = execute(nb, tmp_path, allow_errors=True)
+    shown = {part: printed(find_cell(nb, part)) for part in LESSONS}
+    assert not any("Traceback" in text or "Error" in text for text in shown.values())
+    for part, text in shown.items():
+        assert ('Run the cell "Find the data"' in text) == (part not in (CHOOSE, MIX, COMPARE))

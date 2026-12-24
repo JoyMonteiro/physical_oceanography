@@ -43,3 +43,19 @@ The notebook is generated: edit
 [`notebooks/build_08_column_energy_budget.py`](notebooks/build_08_column_energy_budget.py), or the model in
 [`notebooks/column_core.py`](notebooks/column_core.py), and run
 `python notebooks/build_08_column_energy_budget.py`, not the `.ipynb`.
+
+## 10 — Mixing two waters: temperature, salinity and density
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/10_ts_mixing.ipynb)
+
+[`notebooks/10_ts_mixing.ipynb`](notebooks/10_ts_mixing.ipynb) asks how heavy a mixture of two equally heavy waters is.
+Students choose two waters, predict, mix them on a temperature–salinity diagram, and compare the modern density
+formula with a linear one, whose result depends on where its tangent is taken. Two further sections, which stand
+on their own, use the same tools on measurements: the salinity minimum of the North Pacific, and the salty layers
+of the Arabian Sea. No fluid dynamics is assumed.
+
+The profiles are WOCE annual means ([`data/woce_sites.nc`](data/woce_sites.nc), fetched by the notebook if it is
+missing). Densities come from [`gsw`](https://teos-10.github.io/GSW-Python/), which the notebook installs on Colab.
+
+The notebook is generated: edit [`notebooks/build_10_ts_mixing.py`](notebooks/build_10_ts_mixing.py) and run
+`python notebooks/build_10_ts_mixing.py` (this needs `gsw` too), not the `.ipynb`.
