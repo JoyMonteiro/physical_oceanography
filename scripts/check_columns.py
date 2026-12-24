@@ -9,23 +9,28 @@
 ``sensitivity``: does the depth depend on the thickness of the layers or on the time step?
 
 Each prints a table and exits with status 1 if its check fails. Depths are monthly means over the
-last year of a two-year run, in metres. The three can run at the same time; share the processors
-between them with ``--workers``. Needs data/forcing_2011.nc, which is not in the repository.
+last year of a two-year run, in metres. ``places`` also reports, without judging it, how often the
+pwp rule used every pass that one time step allows. The three can run at the same time; share the
+processors between them with ``--workers``. Needs data/forcing_2011.nc, which is not in the
+repository.
 """
 
 import argparse
+import builtins
 import contextlib
 import io
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "notebooks"))
 
+import column_core  # noqa: E402
 from column_core import load_places, make_forcing, run_column  # noqa: E402
 
 WOCE_SITES = ROOT / "data" / "woce_sites.nc"
@@ -62,10 +67,40 @@ def run_case(case):
     return run.monthly_mld, run.hit_floor
 
 
-def run_all(cases, workers):
-    """Results of ``run_case`` by case."""
+@contextlib.contextmanager
+def count_full_steps():
+    """Counts, in ``.full``, the time steps in which the pwp rule uses all MOST_PASSES passes.
+
+    The passes are a ``for`` loop over range(MOST_PASSES) that stops early once every pair of
+    layers is steady. While this is active, the model sees a range that notices when such a loop
+    runs to its end. Nothing in the results changes.
+    """
+    count = SimpleNamespace(full=0)
+
+    def watched(*args):
+        yield from builtins.range(*args)
+        if args == (column_core.MOST_PASSES,):
+            count.full += 1
+
+    column_core.range = watched
+    try:
+        yield count
+    finally:
+        del column_core.range
+
+
+def run_case_and_count(case):
+    """The result of ``run_case``, and the share of time steps that used every pass."""
+    with count_full_steps() as count:
+        result = run_case(case)
+    steps = round(2 * column_core.YEAR * 86400 / case[-1])
+    return result, count.full / steps
+
+
+def run_all(cases, workers, function=run_case):
+    """Results of ``function`` by case."""
     with ProcessPoolExecutor(workers) as pool:
-        return dict(zip(cases, pool.map(run_case, cases)))
+        return dict(zip(cases, pool.map(function, cases)))
 
 
 def verdict(ok):
@@ -98,13 +133,16 @@ def check_places(workers):
     places = load_places(WOCE_SITES, FORCING)
     cases = {(name, rule): (name, name, None, rule, 1, 5.0, 3600.0)
              for name in places for rule in RULES}
-    results = run_all(list(cases.values()), workers)
-    print("Deepest monthly mean (m), seed 1; * reached the bottom")
-    print(f"{'':24}{'map':>10}{'energy':>10}{'pwp':>10}")
+    counted = run_all(list(cases.values()), workers, run_case_and_count)
+    results = {case: result for case, (result, _) in counted.items()}
+    print("Deepest monthly mean (m), seed 1; * reached the bottom. Last column: share of the time"
+          f"\nsteps in which pwp used all {column_core.MOST_PASSES} passes (reported only)")
+    print(f"{'':24}{'map':>10}{'energy':>10}{'pwp':>10}{'all passes':>12}")
     for name, place in places.items():
         row = [deepest((place.mld, False))]
         row += [deepest(results[cases[name, rule]]) for rule in RULES]
-        print(f"{name:24}" + "".join(f"{cell:>10}" for cell in row))
+        full = counted[cases[name, "pwp"]][1]
+        print(f"{name:24}" + "".join(f"{cell:>10}" for cell in row) + f"{full:>12.2%}")
     ok = True
     for rule in RULES:
         depth = {name: results[cases[name, rule]][0].max() for name in places}

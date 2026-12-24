@@ -453,6 +453,8 @@ def test_wind_deepening_scale(dz, dt, monkeypatch):
 def test_wind_deepening_scale_with_the_gradient_step(dz, dt):
     # Mixing a layer h deep raises the potential energy by rho0 * N2 * h**3 / 12. The h that
     # matches the rise in the whole column counts the blurred base as well.
+    # The formula is derived for the bulk rule only: that the full rule also comes close to
+    # 14.9 m is an empirical finding, not something the formula promises.
     full, T, S = blow_half_an_inertial_period(dz, dt)
     depth = dz * (np.arange(len(T)) + 0.5)
     before = density(*salty_column(np.full(len(T) - 1, 1e-4 * 1026 / 9.81 * dz)))

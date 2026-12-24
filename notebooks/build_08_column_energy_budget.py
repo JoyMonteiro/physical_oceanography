@@ -32,7 +32,7 @@ OUT = HERE / "08_column_energy_budget.ipynb"
 SHARED = """
 
 places = globals().get("places", Places())  # filled by the cell "Find the data"
-runs = globals().get("runs", Runs())        # filled by the runs of section 3
+runs = globals().get("runs", Runs())        # filled by the numbered runs
 """
 
 
@@ -64,7 +64,9 @@ def core_cells(rules):
             section.append(line)
     title = '#@title The model (run this cell; you do not need to read it) { display-mode: "form" }\n'
     plumbing = re.sub(r"\n{4,}", "\n\n\n", "\n".join(hidden).strip("\n"))
-    return [code(title + plumbing + SHARED, form=True)] + [code("\n".join(visible[rule])) for rule in rules]
+    cells = [code("\n".join(visible[rule])) for rule in rules]
+    starts = {rule: cell.source.split("\n")[0] for rule, cell in zip(rules, cells)}
+    return [code(f"{title}{plumbing}\n\nRULE_CELLS = {starts}\n{SHARED}", form=True)] + cells
 
 
 INTRO = r"""

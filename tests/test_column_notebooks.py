@@ -231,11 +231,12 @@ def colab(empty, monkeypatch, tmp_path):
     contents = {GOOD: good, CUT_SHORT: good[:len(good) // 2], OTHER: WOCE_SITES.read_bytes()}
     boxes = []
 
-    def choose(uploads):
+    def choose(uploads, meanwhile=lambda: None):
         def upload():  # like Colab's: saves the files in the working folder, under free names
             boxes.append(uploads)
+            meanwhile()  # what else happens while the box is open
             for name, kind in uploads.items():
-                saved = empty / name
+                saved = Path(name)
                 if saved.exists():
                     saved = saved.with_stem(saved.stem + " (1)")
                 saved.write_bytes(contents[kind])
@@ -274,6 +275,65 @@ def test_bad_upload_is_not_kept(colab, empty, capsys, uploads):
     assert [path.name for path in empty.iterdir()] == ["woce_sites.nc"]
     colab({"forcing_2011.nc": GOOD})
     assert find_data()[1].read_bytes() == colab.good  # the box came back
+
+
+@pytest.mark.parametrize("name", ["forcing_2011.nc", "data from sir.nc"])
+@pytest.mark.parametrize("upload", [GOOD, CUT_SHORT])
+@pytest.mark.parametrize("there", [GOOD, CUT_SHORT, "link"])
+def test_a_file_that_appears_while_the_box_is_open_is_left_alone(colab, empty, name, upload, there):
+    appeared = empty / name
+
+    def meanwhile():
+        if there == "link":
+            appeared.symlink_to("gone.nc")
+        else:  # the same bytes as the upload, or other ones
+            appeared.write_bytes(colab.good if there == GOOD else colab.good[:len(colab.good) // 2])
+
+    colab({name: upload}, meanwhile)
+    if upload == GOOD:
+        path = find_data()[1]
+        assert path.name != name and path.read_bytes() == colab.good
+    else:
+        with pytest.raises(Stopped):
+            find_data()
+    if there == "link":
+        assert appeared.is_symlink() and not (empty / "gone.nc").exists()
+    else:
+        assert appeared.read_bytes().startswith(colab.good[:len(colab.good) // 2])
+        assert (appeared.read_bytes() == colab.good) == (there == GOOD)
+    kept = {"woce_sites.nc", name} | ({path.name} if upload == GOOD else set())
+    assert {path.name for path in empty.iterdir()} == kept  # and nothing temporary stays
+    assert Path.cwd() == empty
+
+
+@pytest.mark.parametrize("name,said", [("forcing_2011.nc", "gone.nc"), ("woce_sites.nc", "woce_sites.nc")])
+def test_a_link_to_a_file_that_is_gone_is_named_and_left_alone(colab, empty, monkeypatch, capsys, name, said):
+    monkeypatch.setattr(column_core, "urlopen", lambda url, **options: Reply(b"<html>"))
+    colab({"forcing_2011.nc": GOOD})
+    write_forcing(empty / "forcing_2011.nc")
+    (empty / name).unlink()
+    (empty / name).symlink_to("gone.nc")
+    with pytest.raises(Stopped):
+        find_data()
+    assert str(empty / said) in capsys.readouterr().out
+    assert (empty / name).is_symlink() and not (empty / "gone.nc").exists()
+    assert colab.boxes == []
+
+
+@pytest.mark.parametrize("unreadable", ["woce_sites.nc", "forcing_2011.nc"])
+def test_a_missing_library_is_not_called_a_damaged_file(empty, monkeypatch, unreadable):
+    shutil.copy(WOCE_SITES, empty)
+    write_forcing(empty / "forcing_2011.nc")
+    open_dataset = xr.open_dataset
+
+    def without_library(path):
+        if Path(path).name == unreadable:
+            raise ImportError("no library can read this format")
+        return open_dataset(path)
+
+    monkeypatch.setattr(column_core.xr, "open_dataset", without_library)
+    with pytest.raises(ImportError, match="no library"):
+        find_data()
 
 
 @pytest.mark.parametrize("folder", ["data", "../data", "."])
@@ -340,8 +400,9 @@ def stops_with(module, part, capsys):
 def test_run_without_the_rule_cell(folder, module, capsys):
     run_cells(module, MODEL, DATA)
     shorten(module)
-    assert ("Run the cell in section 2, the mixing rule, first."
-            in stops_with(module, "runs[1] =", capsys))
+    message = stops_with(module, "runs[1] =", capsys)
+    named = re.search(r'Run the cell that starts with "(.+)" first', message)[1]
+    assert find_cell(build_08.build(), "def stir(").source.startswith(named + "\n")
 
 
 def test_model_cell_can_be_run_again(folder, module):
@@ -359,7 +420,7 @@ def test_model_cell_can_be_run_again(folder, module):
 def test_skipped_run(folder, module, capsys, cell, needs):
     run_cells(module, MODEL, DATA, RULE)
     shorten(module)
-    assert f'Run the cell of "Run {needs}" in section 3 first.' in stops_with(module, cell, capsys)
+    assert f'Run the cell of "Run {needs}" first.' in stops_with(module, cell, capsys)
 
 
 def test_skipped_data_cell(module, capsys):

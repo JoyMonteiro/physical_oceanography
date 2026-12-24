@@ -7,7 +7,9 @@ its opening marker line to its closing one, goes in a cell students read, and th
 collapsed cell that runs first.
 """
 
+import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
@@ -43,6 +45,9 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 # keeps whatever it carries from step to step. stress is complex (east + 1j north), N/m2.
 # In a notebook this line may run twice: rules that are already there stay.
 RULES = globals().get("RULES", {})
+# How the cell of each rule starts. A notebook fills this in, so that a run can name the cell
+# that was skipped.
+RULE_CELLS = {}
 
 
 def density(T, S):
@@ -112,7 +117,8 @@ def shear_mix(T, S, V, dz, n, push, turn):
 
     ``V`` is the current, east + 1j north (m/s). ``push`` is what the wind adds to it, times
     depth (m2/s). ``turn`` is the turning by the Coriolis force. Changes T, S and V in place.
-    Returns the number of fully mixed layers.
+    Returns the number of layers that the first step below has mixed into one. The second step
+    may then blur the lowest of them.
     """
     V[:] = V * turn
     # Temperature, salinity and current of the mixed layer.
@@ -123,18 +129,24 @@ def shear_mix(T, S, V, dz, n, push, turn):
         resist = G * (density(T[n], S[n]) - density(Tm, Sm)) / RHO0 * n * dz
         if resist >= BULK_LIMIT * abs(Vm - V[n]) ** 2:
             break
-        Tm, Sm, Vm = [(m * n + x[n]) / (n + 1) for m, x in ((Tm, T), (Sm, S), (Vm, V))]
+        Tm = (Tm * n + T[n]) / (n + 1)
+        Sm = (Sm * n + S[n]) / (n + 1)
+        Vm = (Vm * n + V[n]) / (n + 1)
         n += 1
     T[:n], S[:n], V[:n] = Tm, Sm, Vm
 
-    # 2. Each layer against the next: mix part of the weakest pair, and look again.
+    # 2. Each layer against the next: mix part of the weakest pair, and look again. Pairs that
+    # are still weak after MOST_PASSES wait for the next time step.
     for _ in range(MOST_PASSES):
         resist = G * np.diff(density(T, S)) / RHO0 * dz
+        resist = np.maximum(resist, 0.0)          # heavy over light resists nothing
         shear = abs(np.diff(V)) ** 2
-        # Heavy over light resists nothing: 0. Without any shear nothing stirs the pair: infinity.
+        # In still water nothing stirs a pair, so its number is infinite. Even heavy water over
+        # light is left alone there until a current reaches it.
         richardson = np.full(len(shear), np.inf)
-        np.divide(np.maximum(resist, 0.0), shear, out=richardson, where=shear > 0)
-        i = np.argmin(richardson)
+        moving = shear > 0
+        richardson[moving] = resist[moving] / shear[moving]
+        i = np.argmin(richardson)                 # the weakest pair: layers i and i + 1
         if richardson[i] >= GRADIENT_LIMIT:
             break
         part = (1 - richardson[i] / GRADIENT_GOAL) / 2  # 1/2 would make the two layers equal
@@ -184,7 +196,7 @@ class Runs(dict):
     """Runs by number, for a notebook. Asking for one that is not there says which cell to run."""
 
     def __missing__(self, number):
-        _stop(f'Run {number} is not there yet. Run the cell of "Run {number}" in section 3 first.')
+        _stop(f'Run {number} is not there yet. Run the cell of "Run {number}" first.')
 
 
 @dataclass
@@ -233,7 +245,21 @@ def _is_woce(path):
     return _holds(path, ("theta", "salinity"), "site", (*PLACES, "Subtropical North Pacific"))
 
 
+def _need_library(path):
+    """Raise ImportError if a library is missing that reads ``path``.
+
+    _holds() cannot tell that from a damaged file, and says False for both.
+    """
+    try:
+        xr.open_dataset(path).close()
+    except ImportError:
+        raise
+    except Exception:  # noqa: BLE001, S110  (a damaged file: _holds() deals with it)
+        pass
+
+
 def _is_forcing(path):
+    _need_library(path)
     return _holds(path, ("heating", "stress", "mld", "lat"), "place", PLACES)
 
 
@@ -274,22 +300,45 @@ def find_woce():
     return path
 
 
+def _keep(content, name, is_right):
+    """Save ``content`` in the working folder if it is right. Returns its path, else None.
+
+    It is checked under a temporary name. If there is something called ``name`` already, the new
+    file becomes "name (1)", so nothing that is there is ever replaced or removed.
+    """
+    with tempfile.TemporaryDirectory(dir=".") as folder:
+        new = Path(folder, name)
+        new.write_bytes(content)
+        if not is_right(new):
+            return None
+        path, number = Path(name), 0
+        while True:
+            try:
+                path.open("x").close()  # takes the name; fails if a file or a link has it
+                break
+            except FileExistsError:
+                number += 1
+                path = Path(name).with_stem(f"{Path(name).stem} ({number})")
+        os.replace(new, path)
+    return path
+
+
 def _upload_forcing():
     """Show Colab's upload box. Keeps the forcing file, whatever its name was; else None."""
     from google.colab import files
 
     print("Choose the file forcing_2011.nc (your teacher will share it).")
-    before = set(Path().iterdir())
-    uploads = files.upload()
-    for path in set(Path().iterdir()) - before:  # Colab saves what it receives; we save it below
-        if path.is_file() and path.read_bytes() in uploads.values():
-            path.unlink()
-    path = Path("forcing_2011.nc")  # not there yet, or the box would not have been shown
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory() as folder:
+        os.chdir(folder)  # Colab saves what it receives in the working folder; we save it below
+        try:
+            uploads = files.upload()
+        finally:
+            os.chdir(here)
     for name, content in uploads.items():
-        path.write_bytes(content)
-        if _is_forcing(path):
+        path = _keep(content, "forcing_2011.nc", _is_forcing)
+        if path is not None:
             return path
-        path.unlink()
         print(f"{name} is damaged, or it is not the right file, so it was not kept.")
     return None
 
@@ -300,6 +349,13 @@ def find_data():
     The second file is not public. If it is missing, Colab shows an upload box; elsewhere the
     cell stops with a message.
     """
+    places = [Path(folder, "woce_sites.nc") for folder in ("data", "../data", ".")]
+    found = [path for path in places if path.exists()]
+    for path in found:
+        _need_library(path)
+    if not found and places[-1].is_symlink():  # find_woce() would write through the link
+        _stop(f"{places[-1].absolute()} is a link to a file that is gone. "
+              "Delete or replace it, then run this cell again.")
     woce = find_woce()
     path = _look_for("forcing_2011*.nc", _is_forcing)  # a second download is "forcing_2011 (1).nc"
     if path is None and "google.colab" in sys.modules:
@@ -381,9 +437,10 @@ def run_column(profile, forcing, rule, *, fresh_lid=0.0, salinity=None,
     (number of days, number of layers): one profile a day over the last year, the last of them
     at the end of the run, on the days in ``profile_day``.
     """
-    if not RULES:
-        _stop("The column has no mixing rule yet. "
-              "Run the cell in section 2, the mixing rule, first.")
+    for name, start in RULE_CELLS.items():
+        if name not in RULES:
+            _stop("A mixing rule is missing. "
+                  f'Run the cell that starts with "{start}" first.')
     if rule not in RULES:
         raise ValueError(f"unknown rule {rule!r}; choose from: {', '.join(sorted(RULES))}")
     if not 0 <= fresh_lid <= 2:
