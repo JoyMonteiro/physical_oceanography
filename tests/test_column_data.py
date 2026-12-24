@@ -78,6 +78,37 @@ def test_woce_says_what_deep_means_cover(woce):
     assert "deep enough to have data" in woce.attrs["comment"]
 
 
+def test_extraction_leaves_the_reference_file_alone(tmp_path, monkeypatch):
+    """The reference file also holds limits that no script can make again."""
+    import extract_column_data as extract
+
+    lat, lon = np.arange(-89.0, 90, 2), np.arange(1.0, 360, 2)
+    ones = np.ones((2, len(lat), len(lon)))
+    source, out = tmp_path / "source", tmp_path / "out"
+    for folder in (source / "Assignment-WaterMasses", source / "DataFolder", out):
+        folder.mkdir(parents=True)
+    xr.Dataset({name: (("ZAX", "LAT", "LON"), ones) for name in extract.WOCE_VARIABLES},
+               coords={"ZAX": [0.0, 10.0], "LAT": lat, "LON": lon},
+               ).to_netcdf(source / "Assignment-WaterMasses" / "WOCE.nc")
+    for name, variable, y, x in (
+            ("surface_heating", "net_heating", "yt_ocean", "xt_ocean"),
+            ("mixed_layer_depths", "mlp", "yt_ocean", "xt_ocean"),
+            ("zonal_wind_stress", "taux", "yu_ocean", "xu_ocean"),
+            ("meridional_wind_stress", "tauy", "yu_ocean", "xu_ocean")):
+        xr.Dataset({variable: (("time", y, x), np.repeat(ones[:1], 12, axis=0))},
+                   coords={"time": np.arange(12.0), y: lat, x: lon},
+                   ).to_netcdf(source / "DataFolder" / f"2011_{name}.nc")
+    reference = out / "reference_2011.json"
+    reference.write_text('{"class7_limits": {"made up": {"below": 1}}}\n')
+    before = reference.read_bytes()
+    monkeypatch.setattr("sys.argv", ["extract", "--source", str(source), "--out", str(out)])
+    for _ in range(2):  # also when the other two files are there already
+        extract.main()
+        assert reference.read_bytes() == before
+    assert sorted(path.name for path in out.iterdir()) == [
+        "forcing_2011.nc", "reference_2011.json", "woce_sites.nc"]
+
+
 def test_forcing_layout(forcing):
     from extract_column_data import PLACES
 

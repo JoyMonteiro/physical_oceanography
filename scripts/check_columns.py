@@ -1,24 +1,27 @@
-"""Check the claims made with the one-column ocean in notebooks/column_core.py.
+"""Check the one-column ocean in notebooks/column_core.py on the runs that the class makes.
 
     python scripts/check_columns.py places
     python scripts/check_columns.py class7
     python scripts/check_columns.py sensitivity
 
 ``places``: is the deep layer of each pair of places the one that is observed to be deep?
-``class7``: is it salt, more than heating and wind, that keeps the North Pacific layer shallow?
+``class7``: do three runs of the North Pacific, two of them with a change, keep to their limits?
 ``sensitivity``: does the depth depend on the thickness of the layers or on the time step?
 
 Each prints a table and exits with status 1 if its check fails. Depths are monthly means over the
 last year of a two-year run, in metres. ``places`` also reports, without judging it, how often the
 pwp rule used every pass that one time step allows. The three can run at the same time; share the
 processors between them with ``--workers``. Needs data/forcing_2011.nc, which is not in the
-repository.
+repository. ``class7`` also needs data/reference_2011.json, which is not there either: its key
+"class7_limits" has the limits, by name of case, as {"above": m, "below": m} or one of the two.
+Neither the limits nor what the runs give may be written here, because students can read this file.
 """
 
 import argparse
 import builtins
 import contextlib
 import io
+import json
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -35,10 +38,11 @@ from column_core import load_places, make_forcing, run_column  # noqa: E402
 
 WOCE_SITES = ROOT / "data" / "woce_sites.nc"
 FORCING = ROOT / "data" / "forcing_2011.nc"
+REFERENCE = ROOT / "data" / "reference_2011.json"
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 RULES = ("energy", "pwp")
-PAIRS = (("North Atlantic", "North Pacific"),  # the first of each pair should be deeper
+PAIRS = (("North Atlantic", "North Pacific"),  # the first of each pair is observed to be deeper
          ("Southeast Pacific", "South of Indian Ocean"))
 
 CLASS7_SEEDS = (1, 2, 3, 4, 5)
@@ -118,9 +122,26 @@ def places_pass(depth):
     return all(depth[deep] > depth[shallow] for deep, shallow in PAIRS)
 
 
-def class7_pass(as_is, uniform, atlantic):
-    """Deepest monthly depths of the three cases, for one rule and seed."""
-    return bool(as_is < 150 and uniform > 400 and atlantic < 300)
+def read_limits(path):
+    """The limits of ``class7`` by case. Exits with a message if the file does not have them."""
+    try:
+        limits = json.loads(path.read_text())["class7_limits"]
+        good = set(limits) == set(CLASS7_CASES) and all(
+            limit and set(limit) <= {"above", "below"}
+            and all(isinstance(value, (int, float)) for value in limit.values())
+            for limit in limits.values())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        good = False
+    if not good:
+        sys.exit(f"{path} is missing, or it has no usable \"class7_limits\". It is not in the "
+                 "repository; get it from the teacher. The top of this script says what it holds.")
+    return limits
+
+
+def class7_pass(depth, limits):
+    """``depth``: deepest monthly depth by case, for one rule and seed. True if all keep to ``limits``."""
+    return all(limit.get("above", -np.inf) < depth[case] < limit.get("below", np.inf)
+               for case, limit in limits.items())
 
 
 def sensitivity_pass(coarse, fine):
@@ -155,6 +176,8 @@ def check_places(workers):
 
 
 def check_class7(workers):
+    limits = read_limits(REFERENCE)
+
     def case(name, rule, seed):
         salinity, source = CLASS7_CASES[name]
         return ("North Pacific", source, salinity, rule, seed, 5.0, 3600.0)
@@ -162,12 +185,14 @@ def check_class7(workers):
     runs = [(rule, seed) for rule in RULES for seed in CLASS7_SEEDS]
     results = run_all([case(name, *run) for run in runs for name in CLASS7_CASES], workers)
     print("North Pacific, deepest monthly mean (m); * reached the bottom")
-    print("Passes when: as is < 150, uniform salinity > 400, Atlantic heating and wind < 300")
+    print("Passes when: " + ", ".join(
+        f"{name} " + " and ".join(f"{side} {value:g}" for side, value in limits[name].items())
+        for name in CLASS7_CASES))
     print(f"{'rule':8}{'seed':>4}" + "".join(f"{name:>28}" for name in CLASS7_CASES))
     ok = True
     for run in runs:
         three = [results[case(name, *run)] for name in CLASS7_CASES]
-        run_ok = class7_pass(*(depths.max() for depths, _ in three))
+        run_ok = class7_pass({name: depths.max() for name, (depths, _) in zip(CLASS7_CASES, three)}, limits)
         ok = ok and run_ok
         print(f"{run[0]:8}{run[1]:>4}" + "".join(f"{deepest(r):>28}" for r in three)
               + f"  {verdict(run_ok)}")

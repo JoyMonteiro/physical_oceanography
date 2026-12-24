@@ -271,12 +271,12 @@ def test_real_places_run(rule):
 
 
 def test_deep_scale():
-    depth, T = deep_steady(10.0, 2.0, 1.0, 1e-4)
+    depth, T = deep_steady(10.0, 2.0, 2.5, 3e-4)
     assert (depth[0], depth[-1], len(depth)) == (1000, 4000, 301)
     assert (T[0], T[-1]) == pytest.approx((10.0, 2.0))
     middle = 0.5 * (depth[1:] + depth[:-1])
     slope = np.polyfit(middle, np.log(np.abs(np.diff(T))), 1)[0]
-    assert -1 / slope == pytest.approx(864, rel=0.02)
+    assert -1 / slope == pytest.approx(1036.8, rel=1e-3)
 
 
 def test_deep_without_upwelling_is_straight():

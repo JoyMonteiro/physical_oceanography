@@ -1,4 +1,6 @@
-"""The pass criteria of scripts/check_columns.py, on made-up depths."""
+"""The pass criteria of scripts/check_columns.py, on made-up depths and limits."""
+
+import json
 
 import numpy as np
 import pytest
@@ -7,12 +9,49 @@ import check_columns as check
 import column_core
 
 
+CASES = list(check.CLASS7_CASES)
+MADE_UP = {CASES[0]: {"above": 10}, CASES[1]: {"below": 20}, CASES[2]: {"above": 30, "below": 40}}
+
+
 @pytest.mark.parametrize("depths,ok", [
-    ((149, 401, 299), True), ((150, 401, 299), False),
-    ((149, 400, 299), False), ((149, 401, 300), False),
+    ((11, 19, 35), True), ((10, 19, 35), False), ((11, 20, 35), False),
+    ((11, 19, 30), False), ((11, 19, 40), False),
 ])
 def test_class7_criteria(depths, ok):
-    assert check.class7_pass(*depths) is ok
+    assert check.class7_pass(dict(zip(CASES, depths)), MADE_UP) is ok
+
+
+def test_class7_table_uses_the_limits_of_the_file(monkeypatch, tmp_path, capsys):
+    path = tmp_path / "reference.json"
+    monkeypatch.setattr(check, "REFERENCE", path)
+    depth = {("uniform", "North Pacific"): 19, (None, "North Pacific"): 11, (None, "North Atlantic"): 35}
+    monkeypatch.setattr(check, "run_all", lambda cases, workers: {
+        case: (np.full(12, depth[case[2], case[1]]), False) for case in cases})
+    for limits, ok in ((MADE_UP, True), ({**MADE_UP, CASES[1]: {"below": 19}}, False)):
+        path.write_text(json.dumps({"class7_limits": limits}))
+        assert check.check_class7(1) is ok
+    said = capsys.readouterr().out
+    assert f"{CASES[1]} below 19, {CASES[2]} above 30 and below 40\n" in said
+
+
+@pytest.mark.parametrize("content", [
+    None, "", "[]", '{"mld_peak": {}}', '{"class7_limits": 3}', '{"class7_limits": {}}',
+    json.dumps({"class7_limits": {**MADE_UP, CASES[0]: {}}}),
+    json.dumps({"class7_limits": {**MADE_UP, CASES[0]: {"under": 10}}}),
+    json.dumps({"class7_limits": {**MADE_UP, CASES[0]: {"above": "10"}}}),
+])
+def test_missing_limits_are_explained(monkeypatch, tmp_path, content):
+    path = tmp_path / "reference_2011.json"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setattr(check, "REFERENCE", path)
+    monkeypatch.setattr(check, "run_all", lambda *args: pytest.fail("runs were made first"))
+    monkeypatch.setattr(check, "FORCING", check.WOCE_SITES)  # any file that is there
+    monkeypatch.setattr("sys.argv", ["check_columns.py", "class7"])
+    with pytest.raises(SystemExit) as stop:
+        check.main()
+    message = str(stop.value)
+    assert str(path) in message and "class7_limits" in message and "not in the repository" in message
 
 
 def test_places_criteria():

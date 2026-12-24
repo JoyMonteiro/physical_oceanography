@@ -1,5 +1,6 @@
 """The notebooks built on the one-column ocean: contents, and a run from top to bottom."""
 
+import inspect
 import re
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ matplotlib.use("Agg")
 
 import build_08_column_energy_budget as build_08
 import build_09_column_pwp as build_09
+import check_columns
 import column_core
 import matplotlib.pyplot as plt
 import nbformat
@@ -34,6 +36,7 @@ from nbclient import NotebookClient
 ROOT = Path(__file__).resolve().parents[1]
 WOCE_SITES = ROOT / "data" / "woce_sites.nc"
 FORCING = ROOT / "data" / "forcing_2011.nc"
+REFERENCE = ROOT / "data" / "reference_2011.json"
 NOTEBOOKS = {
     build_08: ROOT / "notebooks" / "08_column_energy_budget.ipynb",
     build_09: ROOT / "notebooks" / "09_column_pwp.ipynb",
@@ -631,9 +634,14 @@ def test_08_class_runs_stay_off_the_floor(class_runs):
     assert [class_runs[number].hit_floor for number in (1, 2, 3, 4)] == [False] * 4
 
 
-def test_08_salt_matters_more_than_weather(class_runs):
-    _, pacific, weather, no_salt_layers = (class_runs[n].monthly_mld.max() for n in (1, 2, 3, 4))
-    assert abs(no_salt_layers - pacific) > abs(weather - pacific)
+def test_08_class_runs_keep_to_the_limits(class_runs):
+    """The limits are not public either: they tell what the runs give."""
+    if not REFERENCE.exists():
+        pytest.skip("data/reference_2011.json is not in the repository")
+    limits = check_columns.read_limits(REFERENCE)
+    pacific, weather, salt = (class_runs[n].monthly_mld.max() for n in (2, 3, 4))
+    assert check_columns.class7_pass(
+        {"as is": pacific, "uniform salinity": salt, "Atlantic heating and wind": weather}, limits)
 
 
 def test_08_without_the_forcing_file(empty):
@@ -657,7 +665,9 @@ def test_08_free_run_passes_every_knob_on(module, monkeypatch, salinity):
 
     def run_column(place, forcing, rule, **options):
         calls.append((place, forcing, rule, options))
+        return types.SimpleNamespace(T=np.array([10.0]))
 
+    exec(find_cell(build_08.build(), MODEL).source, vars(module))
     vars(module).update(places=places, run_column=run_column, plot_year=lambda runs, place: None,
                         make_forcing=lambda place, **options: (place, options))
     exec(set_knobs(cells[0].source, place="Fresh", wind=2.0, heat=0.5, storms=False,
@@ -920,30 +930,41 @@ def test_09_knobs_reach_the_model(module):
         assert shown[-1] == (["PWP", "PWP with your knobs"], fresh)
 
 
-def knob_ends():
+OWN_RUN = {build_08: FREE, build_09: KNOBS}  # the cell with the knobs for the student's own run
+
+
+def knob_ends(build):
     """What the comments beside the knobs allow: both ends of each range, and every name."""
-    source = find_cell(build_09.build(), KNOBS).source
+    source = find_cell(build.build(), OWN_RUN[build]).source
     ends = [(name, float(end)) for name, *pair in
             re.findall(r"(?m)^(\w+) = .*\((\S+) to (\S+)\)$", source) for end in pair]
-    assert len(ends) == 6
+    assert len(ends) == {build_08: 8, build_09: 6}[build]
     listed = re.findall(r'"([A-Z][\w ]+)"', source.split("# ---- end of knobs")[0])
     assert set(listed) == set(PLACES)
     return [*ends, ("storms", True), ("storms", False), ("salinity", None), ("salinity", "uniform"),
             *((knob, name) for knob in ("place", "salinity") for name in PLACES)]
 
 
+@pytest.mark.parametrize("build", OWN_RUN, ids=("08", "09"))
+def test_wind_and_heat_stop_at_twice_their_own_value(build):
+    ends = knob_ends(build)
+    for knob in ("wind", "heat"):
+        assert [value for name, value in ends if name == knob] == [0, 2]
+
+
 @pytest.mark.filterwarnings("error")
-def test_09_ends_of_the_knobs(folder, module, capsys):
-    cells_09(module, MODEL, DATA, RULE, PWP)
+@pytest.mark.parametrize("build", OWN_RUN, ids=("08", "09"))
+def test_ends_of_the_knobs(folder, module, capsys, build):
+    run_cells(module, MODEL, DATA, RULE, *[PWP] * (build is build_09), build=build)
     shorten(module)
     shown = []
     module.plot_year = lambda runs, place: shown.append(runs)
-    source = find_cell(build_09.build(), KNOBS).source
-    for name, value in knob_ends():
+    source = find_cell(build.build(), OWN_RUN[build]).source
+    for name, value in knob_ends(build):
         exec(set_knobs(source, **{name: value}), vars(module))
         for run in shown[-1].values():
             assert np.isfinite(run.T).all() and np.isfinite(run.mld).all()
-    assert len(shown) == len(knob_ends())
+    assert len(shown) == len(knob_ends(build))
     assert "nan" not in capsys.readouterr().out
 
 
@@ -951,36 +972,57 @@ def test_09_ends_of_the_knobs(folder, module, capsys):
 @pytest.mark.skipif(not FORCING.exists(), reason="data/forcing_2011.nc is not in the repository")
 @pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize("name", PLACES)
-def test_09_corners_of_the_knobs_with_the_real_forcing(module, capsys, name):
+@pytest.mark.parametrize("build,rule", [(build_08, "energy"), (build_09, "pwp")], ids=("08", "09"))
+def test_corners_of_the_knobs_with_the_real_forcing(module, capsys, build, rule, name):
     # In full length: every place, with the wind, the heating and the lid at their ends together.
-    cells_09(module, MODEL, RULE, PWP)
+    run_cells(module, MODEL, RULE, *[PWP] * (build is build_09), build=build)
     here = module.load_places(WOCE_SITES, FORCING)[name]
-    ends = {knob: [value for other, value in knob_ends() if other == knob]
+    ends = {knob: [value for other, value in knob_ends(build) if other == knob]
             for knob in ("wind", "heat", "fresh_lid")}
     for wind in ends["wind"]:
         for heat in ends["heat"]:
             for lid in ends["fresh_lid"]:
                 forcing = module.make_forcing(here, wind=wind, heat=heat)
-                run = module.run_column(here, forcing, "pwp", fresh_lid=lid)
+                run = module.run_column(here, forcing, rule, fresh_lid=lid)
                 assert np.isfinite(run.T).all() and np.isfinite(run.S).all()
                 assert np.isfinite(run.monthly_mld).all()
-                module.plot_year({"PWP with your knobs": run}, here)
+                module.plot_year({"with your knobs": run}, here)
                 module.check_water(run)
                 plt.close("all")
     out = capsys.readouterr().out
     assert "nan" not in out and "inf" not in out
 
 
+@pytest.mark.parametrize("build", OWN_RUN, ids=("08", "09"))
 @pytest.mark.parametrize("coldest,warmest,says", [
     (-1.9, 34.9, []), (-2.1, 20.0, ["-2.1 °C"]), (5.0, 51.3, ["51.3 °C"]),
     (-4.2, 51.3, ["-4.2 °C", "51.3 °C"]),
 ])
-def test_09_water_that_no_sea_has(module, capsys, coldest, warmest, says):
-    exec(find_cell(build_09.build(), MODEL).source, vars(module))
+def test_water_that_no_sea_has(module, capsys, build, coldest, warmest, says):
+    exec(find_cell(build.build(), MODEL).source, vars(module))
     module.check_water(types.SimpleNamespace(T=np.array([[coldest, 10.0, warmest]])))
     out = capsys.readouterr().out
     assert re.findall(r"as \w+ as (\S+ °C)", out) == says
     assert ("Do not trust this run." in out) == bool(says)
+
+
+@pytest.mark.parametrize("build", OWN_RUN, ids=("08", "09"))
+def test_the_check_of_the_water_is_the_shared_one(build):
+    source = find_cell(build.build(), MODEL).source  # one copy, from column_core.py
+    assert source.count(inspect.getsource(column_core.check_water)) == 1
+    assert source.count("def check_water(") == 1
+
+
+@pytest.mark.parametrize("build", OWN_RUN, ids=("08", "09"))
+@pytest.mark.parametrize("as_it_is,yours,warns", [(10.0, 41.0, True), (10.0, -3.0, True), (41.0, 10.0, False)])
+def test_the_students_own_run_is_checked(folder, module, capsys, build, as_it_is, yours, warns):
+    run_cells(module, MODEL, DATA, build=build)
+    water = iter((as_it_is, yours))
+    module.run_column = lambda *args, **options: types.SimpleNamespace(T=np.array([next(water)]))
+    module.plot_year = lambda runs, place: None
+    capsys.readouterr()
+    run_cells(module, OWN_RUN[build], build=build)
+    assert ("Do not trust this run." in capsys.readouterr().out) == warns
 
 
 def test_09_models_keep_their_look(folder, module):

@@ -6,6 +6,8 @@
 ``woce_sites.nc`` (annual-mean WOCE profiles at the sites of both notebooks) and
 ``forcing_2011.nc`` (monthly surface heating, wind stress and mixed-layer depth at the column
 sites). Box means are weighted by the cosine of latitude. ``forcing_2011.nc`` is not tracked by git.
+Nothing else in the ``--out`` folder is touched: ``reference_2011.json`` holds limits for
+``check_columns.py`` that no script can make again.
 """
 
 import argparse

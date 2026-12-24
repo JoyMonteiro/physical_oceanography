@@ -23,6 +23,32 @@ The notebook is generated: edit [`notebooks/build_01_wind_driven_gyre.py`](noteb
 and run `python notebooks/build_01_wind_driven_gyre.py`, not the `.ipynb`. The climt-fv install URL is the
 constant `CLIMT_FV_INSTALL` at the top of that script.
 
+## 02 — Waves in the ocean
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/02_waves.ipynb)
+
+[`notebooks/02_waves.ipynb`](notebooks/02_waves.ipynb) runs six of the wave movies of McCreary & Shetye (*Observations
+and dynamics of circulations in the North Indian Ocean*, Chapters 7–8): gravity waves and geostrophic adjustment, a
+large bump on the β-plane, a coastal Kelvin wave, and equatorial Kelvin, Rossby and Yanai waves. Students predict, run
+each movie, and change what the book changes between related videos. One movie (7.2b) takes about half an hour in Colab.
+
+The model is one vertical mode of the book's linear model, run with climt-fv (tag **`v0.2.0`**); the movies are drawn by
+`lcs-movies`, the package in [`src/`](src) (tag `lcs-movies-v0.1.0`). The first cell installs both.
+
+The notebook is generated: edit [`notebooks/build_02_waves.py`](notebooks/build_02_waves.py) and run
+`python notebooks/build_02_waves.py`, not the `.ipynb`.
+
+## 03 — Ekman drift and the Yoshida Jet
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/03_ekman.ipynb)
+
+[`notebooks/03_ekman.ipynb`](notebooks/03_ekman.ipynb) switches on a wind and runs two movies of the same book (Chapter
+10): inertial oscillations and Ekman drift at mid-latitudes, and the Yoshida Jet at the equator. Each run is checked
+against the book's analytic solution. The model, the packages and their tags are those of notebook 02.
+
+The notebook is generated: edit [`notebooks/build_03_ekman.py`](notebooks/build_03_ekman.py) and run
+`python notebooks/build_03_ekman.py`, not the `.ipynb`.
+
 ## 08 — The mixed layer in one column: an energy budget
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JoyMonteiro/physical_oceanography/blob/main/notebooks/08_column_energy_budget.ipynb)
@@ -36,7 +62,8 @@ its own, balances upwelling and mixing below 1000 m. No fluid dynamics is assume
 The column starts from WOCE annual-mean profiles ([`data/woce_sites.nc`](data/woce_sites.nc), fetched by the
 notebook if it is missing). Its monthly heating and wind, and the mixed-layer maps it is compared with, are for 2011
 and come from an ocean model whose source is still being traced. They are in `forcing_2011.nc`, which is not in this
-repository: the teacher shares it, and the notebook asks for it. The notebook is saved without outputs for the same
+repository: the teacher shares it, and the notebook asks for it. Those who have the source files can make it with
+[`scripts/extract_column_data.py`](scripts/extract_column_data.py). The notebook is saved without outputs for the same
 reason; please keep it that way.
 
 The notebook is generated: edit

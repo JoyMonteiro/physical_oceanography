@@ -322,7 +322,7 @@ UNIFORM_DIFFER = r"""
 - Compare with your prediction, and with what the change of weather did in run 3.
 - Use the budget from section 2. Which part of it did you change here? Which parts did you change in run 3?
 - In which months does the change matter, and in which does it make no difference? Why?
-- Without its salt layers, the Pacific column goes deeper than the Atlantic one. Why? The figure at the start of
+- Compare with the Atlantic column of run 1 too. Which of the two is deeper now, and why? The figure at the start of
   section 3 may help.
 
 **Put it together.** Fill in the table. The lines printed under each plot have the numbers.
@@ -360,8 +360,8 @@ FREE_RUN = """
 # ---- knobs: change one at a time ----
 place = "North Atlantic"  # "North Atlantic", "North Pacific", "Arabian Sea", "Bay of Bengal",
                           # "Southeast Pacific" or "South of Indian Ocean"
-wind = 1.0                # multiplies the push of the wind; no units (0 to 3)
-heat = 1.0                # multiplies both the heating and the cooling; no units (0 to 3)
+wind = 1.0                # multiplies the push of the wind; no units (0 to 2)
+heat = 1.0                # multiplies both the heating and the cooling; no units (0 to 2)
 storms = True             # True: gusty wind. False: the smooth monthly wind
 fresh_lid = 0.0           # how much fresher the top 100 m is at the start, g/kg (0 to 2)
 salinity = None           # None: the place's own. "uniform": the surface value at all depths.
@@ -375,12 +375,14 @@ as_it_is = run_column(here, make_forcing(here), "energy")
 my_run = run_column(here, make_forcing(here, wind=wind, heat=heat, storms=storms), "energy",
                     fresh_lid=fresh_lid, salinity=salt, stir_const=stir_const)
 plot_year({f"{place}, as it is": as_it_is, "with your knobs": my_run}, here)
+check_water(my_run)
 """
 
 FREE_DIFFER = r"""
 **How does it differ?** Did the knob do what you expected, and in which season? Compare your run with the run as it
 is, and then both with the map. If the notebook warns that the layer reached the bottom of the column, the column
-is too short for that run, so do not trust the depth. The plot marks which run it was.
+is too short for that run, so do not trust the depth. The plot marks which run it was. If it warns that the water
+gets too warm or too cold, do not trust that run either.
 
 *Double-click here and write:* I changed ... because I wanted to know ... I expected ... I found ...
 """

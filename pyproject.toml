@@ -15,7 +15,11 @@ dependencies = [
 
 [project.optional-dependencies]
 notebook = ["ipython"]           # show() returns IPython HTML
-test = ["pytest", "ipython"]
+test = [
+    "pytest", "ipython",
+    "xarray", "scipy", "gsw",                # the column and T-S notebooks; scipy reads the data files
+    "nbformat", "nbclient", "ipykernel",     # to build the notebooks and run them from top to bottom
+]
 
 [tool.pytest.ini_options]
 # Tests build animations and inspect them without playing them; matplotlib warns when such an

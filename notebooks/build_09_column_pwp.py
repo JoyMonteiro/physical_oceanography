@@ -30,20 +30,6 @@ OUT = Path(__file__).resolve().parent / "09_column_pwp.ipynb"
 # ----------------------------------------------------------------- tools for the collapsed cell
 
 
-def check_water(run):
-    """Say so if a run has water that is colder or warmer than in any ocean."""
-    coldest, warmest = run.T.min(), run.T.max()
-    if coldest < -2:
-        print(f"With your knobs the water gets as cold as {coldest:.1f} °C. "
-              "Real sea water freezes at about -2 °C.")
-    if warmest > 35:
-        print(f"With your knobs the water gets as warm as {warmest:.1f} °C. "
-              "No open ocean is that warm.")
-    if coldest < -2 or warmest > 35:
-        print("In this model the heating does not change when the water gets warmer or colder. "
-              "Do not trust this run.")
-
-
 def show_gap(runs):
     """Print how far apart two runs are, month by month: in metres, and as a share of the depth."""
     (name, one), (other, two) = ((name, run.monthly_mld) for name, run in runs.items())
@@ -112,8 +98,6 @@ TOOLS = f"""
 LOOKS = {{"Energy budget": 0, "PWP": 1}}  # a model looks the same in every figure
 LEGEND = dict(loc="lower center", bbox_to_anchor=(0.5, 1.07), ncols=3, frameon=False)  # above the panel
 
-
-{inspect.getsource(check_water)}
 
 {inspect.getsource(show_gap)}
 

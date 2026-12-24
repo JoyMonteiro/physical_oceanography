@@ -1,4 +1,8 @@
-"""Notebook 10, T-S mixing: the formulas, the figures and messages, and a run from top to bottom."""
+"""Notebook 10, T-S mixing: the formulas, the figures and messages, and a run from top to bottom.
+
+Students can read this file. So it does not state what the notebook asks them to find: the numbers
+are for other waters, depths and shares.
+"""
 
 import re
 import shutil
@@ -48,14 +52,18 @@ LESSONS = (CHOOSE, MIX, COMPARE, PACIFIC_LOOK, PACIFIC, ARABIAN_LOOK, DEEP_SALT,
 COLD = to_teos(2.0, 34.0, 30, 330)
 WARM = to_teos(16.0, 36.9, 30, 330)
 HALF = mix(COLD, WARM, 0.5)
+OTHER_WATERS = dict(temperature_1=8.0, salinity_1=34.0, temperature_2=27.0, salinity_2=35.0)
 
 
 # ----------------------------------------------------------------- the formulas
 
 
-def test_cabbeling_gain():
-    ends = (gsw.sigma0(*COLD) + gsw.sigma0(*WARM)) / 2
-    assert gsw.sigma0(*HALF) - ends == pytest.approx(0.282, abs=0.005)
+def test_density_of_a_mixture():
+    a, b = to_teos(8.0, 34.0, 30, 330), to_teos(27.0, 35.0, 30, 330)
+    # worked out with gsw alone
+    assert gsw.sigma0(*a) == pytest.approx(26.4903, abs=0.0002)
+    assert gsw.sigma0(*b) == pytest.approx(22.7189, abs=0.0002)
+    assert gsw.sigma0(*mix(a, b, 0.5)) == pytest.approx(25.0151, abs=0.0002)
 
 
 def test_ends_nearly_equal():
@@ -275,15 +283,16 @@ def test_a_bad_choice_does_not_replace_the_waters(cells, capsys):
 # ----------------------------------------------------------------- numbers a student reads
 
 
-def test_class_numbers(cells, capsys):
+def test_numbers_of_section_3(cells, capsys):
     cells(*SETUP)
+    cells(CHOOSE, **OTHER_WATERS)
     capsys.readouterr()
     cells(COMPARE)
     out = capsys.readouterr().out
     gain, linear_gain = numbers(out, "mixture minus average")
-    assert gain == pytest.approx(0.282, abs=0.001) and linear_gain == 0
+    assert gain == pytest.approx(0.4105, abs=0.001) and linear_gain == 0  # worked out with gsw alone
     real, linear = numbers(out, "mixture ")[-2:]
-    assert real == linear == pytest.approx(27.474, abs=0.001)  # the tangent is taken here
+    assert real == linear == pytest.approx(25.015, abs=0.001)  # the tangent is taken here
 
 
 def test_uneven_shares(cells, capsys):
@@ -302,7 +311,7 @@ def ocean_mixture(first, second, share):
     return a, b, mix(a, b, share)
 
 
-@pytest.mark.parametrize("depths,share", [((0, 0), 0.5), ((50, 0), 0.0), ((125, 500), 0.7)])
+@pytest.mark.parametrize("depths,share", [((0, 0), 0.5), ((50, 0), 0.0), ((300, 900), 0.35)])
 def test_pacific_table(cells, capsys, depths, share):
     cells(*SETUP)
     capsys.readouterr()
@@ -312,7 +321,6 @@ def test_pacific_table(cells, capsys, depths, share):
     shared = (1 - share) * gsw.sigma0(*a) + share * gsw.sigma0(*b)
     np.testing.assert_allclose(numbers(out, "mixture "), [mixture[1], mixture[0], gsw.sigma0(*mixture),
                                                           shared], atol=0.0051)
-    # no straight-line formula makes a mixture heavier than both waters
     heaviest = re.search(r"straight line: +(\S+) kg", out)
     assert float(heaviest[1]) == pytest.approx(max(gsw.sigma0(*a), gsw.sigma0(*b)), abs=0.0051)
     minimum = numbers(out, "salinity minimum")
@@ -323,7 +331,7 @@ def test_pacific_table(cells, capsys, depths, share):
 
 
 @pytest.mark.parametrize("depths,share,expected", [
-    ((0, 0), 0.5, [13.52, 33.81, 25.251, 25.032]), ((125, 500), 0.7, [5.42, 34.04, 26.737, 26.691])])
+    ((300, 900), 0.35, [2.88, 34.11, 27.060, 27.058]), ((850, 250), 0.45, [7.03, 34.54, 26.924, 26.793])])
 def test_pacific_mixture_against_fixed_numbers(cells, capsys, depths, share, expected):
     cells(*SETUP)
     capsys.readouterr()
@@ -332,9 +340,9 @@ def test_pacific_mixture_against_fixed_numbers(cells, capsys, depths, share, exp
 
 
 @pytest.mark.parametrize("depths,real,line", [
-    ((0, 0), "25.679 kg/m³, at share 0.00", "25.679 kg/m³, at share 0.00"),
-    ((100, 200), "26.607 kg/m³, at share 0.12", "26.592 kg/m³, at share 0.00"),
-    ((125, 500), "26.738 kg/m³, at share 0.63", "26.709 kg/m³, at share 1.00")])
+    ((500, 600), "27.126 kg/m³, at share 0.00", "27.126 kg/m³, at share 0.00"),
+    ((300, 600), "26.949 kg/m³, at share 0.11", "26.948 kg/m³, at share 0.00"),
+    ((400, 700), "27.052 kg/m³, at share 0.64", "27.049 kg/m³, at share 1.00")])
 def test_heaviest_mixture(cells, capsys, depths, real, line):
     cells(*SETUP)
     capsys.readouterr()
@@ -344,11 +352,13 @@ def test_heaviest_mixture(cells, capsys, depths, real, line):
     assert re.search(rf"straight line: +{re.escape(line)}\n", out)
 
 
-@pytest.mark.parametrize("place,depth", [("Northern Arabian Sea", 90), ("Gulf of Aden", 74)])
-def test_depth_where_the_mixture_lies(cells, capsys, place, depth):
+@pytest.mark.parametrize("first,second,share,depth", [
+    (("Southern Arabian Sea", 450), ("Northern Arabian Sea", 320), 0.4, 392),
+    (("Gulf of Aden", 150), ("Northern Arabian Sea", 400), 0.25, 200)])
+def test_depth_where_the_mixture_lies(cells, capsys, first, second, share, depth):
     cells(*SETUP)
     capsys.readouterr()
-    cells(SHALLOW_SALT, place_2=place, share=1)
+    cells(SHALLOW_SALT, place_1=first[0], depth_1=first[1], place_2=second[0], depth_2=second[1], share=share)
     out = capsys.readouterr().out
     assert f"In the Southern Arabian Sea, water as heavy as the mixture lies at about {depth} m." in out
 
@@ -433,42 +443,50 @@ def test_profiles_the_text_describes():
     """What sections 4 and 5 say about the measurements, or take for granted in a question."""
     profiles = load_profiles(WOCE_SITES)
     assert set(profiles) == set(TS_PLACES)
-    oyashio, north, south, aden = (profiles[name] for name in (
-        "Oyashio", "Northern Arabian Sea", "Southern Arabian Sea", "Gulf of Aden"))
-    top = oyashio.depth <= 1000
-    assert oyashio.depth[top][np.argmin(oyashio.CT[top])] == 100
-    # the top 50 m of the north is saltier than any water of the other two places, and so is 250 m
-    # saltier than the water above and below it
-    saltiest = max(np.nanmax(south.SA), np.nanmax(aden.SA))
-    assert north.SA[north.depth <= 50].min() > saltiest
-    assert north.at(250)[0] > max(north.at(175)[0], north.at(400)[0], saltiest)
+    oyashio, north, south = (profiles[name] for name in (
+        "Oyashio", "Northern Arabian Sea", "Southern Arabian Sea"))
+    top = oyashio.depth <= 1000  # it is coldest at some depth, not at the surface or far down
+    assert 0 < oyashio.depth[top][np.argmin(oyashio.CT[top])] < 300
+    # the north is salty in the top 50 m, and has a second, smaller peak near 250 m
+    assert north.SA[north.depth <= 50].min() > north.at(250)[0]
+    assert north.at(250)[0] > max(north.at(175)[0], north.at(400)[0])
     assert south.depth[np.nanargmax(south.SA)] == 75
     assert south.at(600)[0] - south.at(350)[0] == pytest.approx(0.035, abs=0.005)
 
 
-def test_the_share_that_matches_the_north_at_700_m():
-    """The question in section 5 has an answer: salinity and temperature can match together."""
-    a, b, _ = ocean_mixture(("Southern Arabian Sea", 700), ("Gulf of Aden", 700), 0)
-    target = load_profiles(WOCE_SITES)["Northern Arabian Sea"].at(700)
+def test_the_share_that_matches_a_salinity():
+    a, b, _ = ocean_mixture(("Oyashio", 1200), ("Kuroshio Extension", 800), 0)
+    target = load_profiles(WOCE_SITES)["Subtropical North Pacific"].at(1000)
     share = (target[0] - a[0]) / (b[0] - a[0])
-    assert 0.4 < share < 0.55
-    assert mix(a, b, share)[1] == pytest.approx(target[1], abs=0.2)
+    assert share == pytest.approx(0.6204, abs=0.0005)  # worked out from the file and gsw alone
+    np.testing.assert_allclose(mix(a, b, share), [34.4873, 3.361], atol=0.0006)
+    assert target[1] == pytest.approx(3.582, abs=0.0006)
 
 
 def test_waters_the_text_asks_for():
     """Every search in the text can succeed, and the sensitivities it quotes are right."""
-    def gain(a, b):
-        return gsw.sigma0(*mix(a, b, 0.5)) - (gsw.sigma0(*a) + gsw.sigma0(*b)) / 2
-
-    a, b = to_teos(0.0, 31.0, 30, 330), to_teos(22.0, 36.0, 30, 330)
-    assert abs(gsw.sigma0(*a) - gsw.sigma0(*b)) < 0.1 and gain(a, b) > 0.5
+    # section 3: pairs of nearly the same density that gain more than 0.5, or less than 0.05
+    T, S = (knob.ravel() for knob in np.meshgrid(np.arange(0.0, 31, 2), np.arange(30.0, 41)))
+    waters = np.array(to_teos(T, S, 30, 330))
+    a, b = waters[:, :, None], waters[:, None, :]
+    gain = gsw.sigma0(*mix(a, b, 0.5)) - (gsw.sigma0(*a) + gsw.sigma0(*b)) / 2
+    even = (abs(gsw.sigma0(*a) - gsw.sigma0(*b)) < 0.1) & (T[:, None] != T)
+    assert (gain[even] > 0.5).any() and (gain[even] < 0.05).any()
     for warmth, change in ((25, 0.30), (1, 0.07)):
         a, b = (to_teos(warmth + half, 35.0, 30, 330) for half in (-0.5, 0.5))
         assert gsw.sigma0(*a) - gsw.sigma0(*b) == pytest.approx(change, abs=0.006)
-    # section 4: two waters lighter than the salinity minimum, and a heavier mixture
-    a, b, mixture = ocean_mixture(("Oyashio", 125), ("Kuroshio Extension", 500), 0.6)
-    star = gsw.sigma0(*load_profiles(WOCE_SITES)["Subtropical North Pacific"].at(600))
-    assert max(gsw.sigma0(*a), gsw.sigma0(*b)) < star < gsw.sigma0(*mixture)
+    # section 4: two waters lighter than the salinity minimum, and a heavier mixture, somewhere in the
+    # range of depths that the text gives
+    profiles = load_profiles(WOCE_SITES)
+    star = gsw.sigma0(*profiles["Subtropical North Pacific"].at(600))
+    a = np.array(profiles["Oyashio"].at(np.arange(100, 151, 5)))[:, :, None, None]
+    b = np.array(profiles["Kuroshio Extension"].at(np.arange(400, 501, 10)))[:, None, :, None]
+    lighter = np.maximum(gsw.sigma0(*a), gsw.sigma0(*b)) < star
+    assert (lighter & (gsw.sigma0(*mix(a, b, np.linspace(0, 1, 21))) > star)).any()
+    # section 5: some share gives the salinity of the north at 700 m
+    south, north, aden = (profiles[name].at(700)[0] for name in (
+        "Southern Arabian Sea", "Northern Arabian Sea", "Gulf of Aden"))
+    assert south < north < aden
 
 
 # ----------------------------------------------------------------- gsw and the data file

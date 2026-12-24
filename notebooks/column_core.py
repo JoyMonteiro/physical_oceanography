@@ -548,6 +548,20 @@ def plot_year(runs, place):
         print(f"  {name}: {depths.max():.0f} m in {MONTHS[depths.argmax()]}")
 
 
+def check_water(run):
+    """Say so if a run has water that is colder or warmer than in any ocean."""
+    coldest, warmest = run.T.min(), run.T.max()
+    if coldest < -2:
+        print(f"With your knobs the water gets as cold as {coldest:.1f} °C. "
+              "Real sea water freezes at about -2 °C.")
+    if warmest > 35:
+        print(f"With your knobs the water gets as warm as {warmest:.1f} °C. "
+              "No open ocean is that warm.")
+    if coldest < -2 or warmest > 35:
+        print("In this model the heating does not change when the water gets warmer or colder. "
+              "Do not trust this run.")
+
+
 def deep_steady(T_top, T_bottom, upwelling, mixing, top=1000.0, bottom=4000.0, n=301):
     """Steady temperature between ``top`` and ``bottom``: upwelling balances mixing.
 
