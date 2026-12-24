@@ -82,6 +82,70 @@ RULES["energy"] = energy_step
 # --- end visible ---
 
 
+# --- visible: pwp ---
+# The rule of Price, Weller and Pinkel (1986).
+# The wind pushes the mixed layer along, and the Earth's rotation turns the current. The water
+# below is slower, so there is shear between them. A density step resists being mixed; the shear
+# tries to tear it up. The Richardson number says who wins: how hard the density step resists,
+# divided by how hard the current shears it.
+BULK_LIMIT = 0.65      # the whole mixed layer against the water just below it
+GRADIENT_LIMIT = 0.25  # each layer against the next one
+GRADIENT_GOAL = 0.3    # a pair of layers that mixes is brought to this value
+MOST_PASSES = 200      # most pairs of layers mixed in one time step
+
+
+def shear_mix(T, S, V, dz, n, push, turn):
+    """Turn and push the top ``n`` layers, then mix where the shear is too strong.
+
+    ``V`` is the current, east + 1j north (m/s). ``push`` is what the wind adds to it, times
+    depth (m2/s). ``turn`` is the turning by the Coriolis force. Changes T, S and V in place.
+    Returns the number of fully mixed layers.
+    """
+    V[:] = V * turn
+    # Temperature, salinity and current of the mixed layer.
+    Tm, Sm, Vm = T[:n].mean(), S[:n].mean(), V[:n].mean() + push / (n * dz)
+
+    # 1. The whole layer against the water below: deepen while the shear wins.
+    while n < len(T):
+        resist = G * (density(T[n], S[n]) - density(Tm, Sm)) / RHO0 * n * dz
+        if resist >= BULK_LIMIT * abs(Vm - V[n]) ** 2:
+            break
+        Tm, Sm, Vm = [(m * n + x[n]) / (n + 1) for m, x in ((Tm, T), (Sm, S), (Vm, V))]
+        n += 1
+    T[:n], S[:n], V[:n] = Tm, Sm, Vm
+
+    # 2. Each layer against the next: mix part of the weakest pair, and look again.
+    for _ in range(MOST_PASSES):
+        resist = G * np.diff(density(T, S)) / RHO0 * dz
+        shear = abs(np.diff(V)) ** 2
+        # Heavy over light resists nothing: 0. Without any shear nothing stirs the pair: infinity.
+        richardson = np.full(len(shear), np.inf)
+        np.divide(np.maximum(resist, 0.0), shear, out=richardson, where=shear > 0)
+        i = np.argmin(richardson)
+        if richardson[i] >= GRADIENT_LIMIT:
+            break
+        part = (1 - richardson[i] / GRADIENT_GOAL) / 2  # 1/2 would make the two layers equal
+        for x in (T, S, V):
+            change = part * (x[i + 1] - x[i])
+            x[i] += change
+            x[i + 1] -= change
+    return n
+
+
+def pwp_step(T, S, state, dz, dt, stress, lat, stir_const):
+    """One time step: overturn heavy water, let the wind push the layer, and shear_mix()."""
+    # stir_const is not used here: every rule is called with the same arguments.
+    if "V" not in state:
+        state["V"] = np.zeros(len(T), complex)                  # each run starts from rest
+    n = stir(T, S, dz, 0.0)                                     # no stirring energy: overturns only
+    coriolis = 2 * 7.292e-5 * np.sin(np.radians(lat))           # 1/s; negative in the south
+    shear_mix(T, S, state["V"], dz, n, stress / RHO0 * dt, np.exp(-1j * coriolis * dt))
+
+
+RULES["pwp"] = pwp_step
+# --- end visible ---
+
+
 class Places(dict):
     """Places by name. A wrong name raises an error that lists the right ones."""
 

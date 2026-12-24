@@ -1,12 +1,15 @@
 """The one-column ocean pasted into the mixed-layer notebooks."""
 
 import re
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
 import pytest
 import xarray as xr
 
+import column_core
 from column_core import (
     CP,
     RHO0,
@@ -18,6 +21,7 @@ from column_core import (
     load_places,
     make_forcing,
     run_column,
+    shear_mix,
     stir,
 )
 
@@ -203,7 +207,7 @@ def test_unknown_salinity_is_refused():
 
 def test_unknown_rule_lists_names():
     place = make_place()
-    with pytest.raises(ValueError, match="energy"):
+    with pytest.raises(ValueError, match="energy, pwp"):
         run_column(place, make_forcing(place, years=1), "magic")
 
 
@@ -257,11 +261,12 @@ def test_unknown_place_lists_names(forcing_file):
 
 @pytest.mark.skipif(not FORCING.exists(),
                     reason="data/forcing_2011.nc is not in the repository")
-def test_real_places_run():
+@pytest.mark.parametrize("rule", ["energy", "pwp"])
+def test_real_places_run(rule):
     places = load_places(WOCE_SITES, FORCING)
     assert len(places) == 6
     for place in places.values():
-        run = run_column(place, make_forcing(place, years=1, dt=21600.0), "energy")
+        run = run_column(place, make_forcing(place, years=1, dt=21600.0), rule)
         assert np.isfinite(run.T).all() and np.isfinite(run.monthly_mld).all()
 
 
@@ -279,11 +284,29 @@ def test_deep_without_upwelling_is_straight():
     np.testing.assert_allclose(T, np.linspace(10, 2, 301))
 
 
+PWP_SECTION = re.compile(r"# --- visible: pwp ---\n.*?# --- end visible ---\n", re.S)
+
+
 def test_words_kept_for_the_second_rule():
     text = CORE.read_text()
-    text = re.sub(r"# --- visible: pwp ---.*?# --- end visible ---", "", text, flags=re.S)
-    assert not re.findall("rotation|coriolis|shear|richardson", text, flags=re.I)
-    assert "# --- visible: energy ---" in text and "# --- end visible ---" in text
+    words = "rotation|coriolis|shear|richardson"
+    assert re.findall(r"# --- visible: (\w+) ---", text) == ["energy", "pwp"]
+    section = PWP_SECTION.search(text).group()
+    assert re.search(words, section, flags=re.I)
+    assert not re.findall(words, PWP_SECTION.sub("", text), flags=re.I)
+
+
+def test_core_runs_without_the_second_rule(monkeypatch):
+    text = PWP_SECTION.sub("", CORE.read_text())
+    assert "pwp" not in text.lower()
+    alone = types.ModuleType("core_alone")
+    monkeypatch.setitem(sys.modules, "core_alone", alone)
+    exec(text, vars(alone))
+    assert list(alone.RULES) == ["energy"]
+    place = make_place()
+    forcing = make_forcing(place, years=1, dt=21600.0)
+    np.testing.assert_array_equal(alone.run_column(place, forcing, "energy").T,
+                                  run_column(place, forcing, "energy").T)
 
 
 def test_stored_profiles_are_those_of_their_day(monkeypatch):
@@ -388,3 +411,213 @@ def test_marker_lines_stand_alone():
     for opening, closing in zip(marks[::2], marks[1::2]):
         assert re.fullmatch(r"# --- visible: \w+ ---", opening)
         assert closing == "# --- end visible ---"
+
+
+def salty_column(steps, T=10.0):
+    """Uniform temperature; the density rises by ``steps`` (kg/m3) from layer to layer."""
+    S = 35 + np.r_[0.0, np.cumsum(steps)] / 0.77
+    return np.full_like(S, T), S
+
+
+def steadiness(T, S, V, dz):
+    """Density step against velocity step, for each pair of neighbouring layers."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return 9.81 * np.diff(density(T, S)) * dz / 1026 / np.abs(np.diff(V)) ** 2
+
+
+def blow_half_an_inertial_period(dz, dt):
+    """T 10 C; salt stratified with N2 = 1e-4; f = 1e-4; 0.1 N/m2 from rest.
+
+    Returns the depth of the fully mixed layers and the profile.
+    """
+    layers = int(round(100 / dz))
+    T, S = salty_column(np.full(layers - 1, 1e-4 * 1026 / 9.81 * dz))
+    V = np.zeros(layers, complex)
+    for _ in range(int(round(np.pi / 1e-4 / dt))):
+        n = stir(T, S, dz, 0.0)
+        n = shear_mix(T, S, V, dz, n, 0.1 / 1026 * dt, np.exp(-1j * 1e-4 * dt))
+    return n * dz, T, S
+
+
+@pytest.mark.parametrize("dz,dt", [(5, 3600), (2, 1800), (1, 600)])
+def test_wind_deepening_scale(dz, dt, monkeypatch):
+    # The bulk rule gives h = (8 * 0.65)**0.25 * u* / sqrt(N f) = 14.9 m. It says nothing of
+    # the gradient step, which blurs the base of the layer, so that step is off here.
+    monkeypatch.setattr(column_core, "MOST_PASSES", 0)
+    h, _, _ = blow_half_an_inertial_period(dz, dt)
+    print(f"dz {dz} m, dt {dt} s: {h} m")
+    assert h == pytest.approx(14.9, rel=0.10)
+
+
+@pytest.mark.parametrize("dz,dt", [(5, 3600), (2, 1800), (1, 600)])
+def test_wind_deepening_scale_with_the_gradient_step(dz, dt):
+    # Mixing a layer h deep raises the potential energy by rho0 * N2 * h**3 / 12. The h that
+    # matches the rise in the whole column counts the blurred base as well.
+    full, T, S = blow_half_an_inertial_period(dz, dt)
+    depth = dz * (np.arange(len(T)) + 0.5)
+    before = density(*salty_column(np.full(len(T) - 1, 1e-4 * 1026 / 9.81 * dz)))
+    rise = 9.81 * np.sum((before - density(T, S)) * depth) * dz
+    h = (12 * rise / (1026 * 1e-4)) ** (1 / 3)
+    print(f"dz {dz} m, dt {dt} s: {h:.1f} m, of which fully mixed {full} m")
+    assert h == pytest.approx(14.9, rel=0.10)
+
+
+def test_shear_mix_conserves():
+    T, S = stable_column()
+    T[:4], S[:4] = T[:4].mean(), S[:4].mean()
+    V = np.zeros(40, complex)
+    V[:4] = [1.0 + 0.5j, 0.8, 0.9 - 0.2j, 1.1]  # the layer just overturned
+    V[20] = 3.0                                 # a jet far below it
+    T0, S0, V0 = T.copy(), S.copy(), V.copy()
+    n = shear_mix(T, S, V, 5.0, 4, 0.0, 1.0)
+    assert n > 4 and not np.array_equal(T[15:25], T0[15:25])
+    assert np.ptp(np.abs(V[:n - 1])) < 0.5
+    for after, before in [(T, T0), (S, S0), (V, V0)]:
+        assert after.sum() == pytest.approx(before.sum(), rel=1e-12)
+
+
+def test_overturned_layer_shares_its_current():
+    T, S = salty_column([0.0, 0.0, 5.0, 5.0])
+    V = np.array([0.09, 0.0, 0.0, 0.0, 0.0], complex)
+    assert shear_mix(T, S, V, 5.0, 3, 0.0, 1.0) == 3
+    np.testing.assert_allclose(V, [0.03, 0.03, 0.03, 0, 0], atol=1e-15)
+
+
+@pytest.mark.parametrize("ratio,layers", [(0.64, 4), (0.66, 3)])
+def test_bulk_threshold(ratio, layers):
+    # three mixed layers of 5 m moving at 0.5 m/s over a density step; far below, steps too
+    # strong to break
+    step = ratio * 0.5 ** 2 * 1026 / (9.81 * 15.0)
+    T, S = salty_column([0.0, 0.0, step, 50.0, 50.0])
+    V = np.array([0.5, 0.5, 0.5, 0.0, 0.0, 0.0], complex)
+    assert shear_mix(T, S, V, 5.0, 3, 0.0, 1.0) == layers
+
+
+@pytest.mark.parametrize("ratio,part", [(0.24, 0.1), (0.26, 0.0), (0.12, 0.3)])
+def test_gradient_threshold(ratio, part):
+    # one weak step, between the third and fourth layers; every other step is very strong
+    step = ratio * 0.5 ** 2 * 1026 / (9.81 * 5.0)
+    T, S = salty_column([50.0, 50.0, step, 50.0])
+    V = np.array([0.5, 0.5, 0.5, 0.0, 0.0], complex)
+    S0 = S.copy()
+    assert shear_mix(T, S, V, 5.0, 1, 0.0, 1.0) == 1
+    moved = part * (S0[3] - S0[2])
+    np.testing.assert_allclose(S - S0, [0, 0, moved, -moved, 0], atol=1e-12)
+    np.testing.assert_allclose(V, [0.5, 0.5, 0.5 * (1 - part), 0.5 * part, 0], atol=1e-14)
+
+
+def test_no_weak_step_is_left():
+    T, S = salty_column(np.full(39, 0.05))
+    V = np.zeros(40, complex)
+    V[18:22] = 0.6 + 0.3j
+    assert np.nanmin(steadiness(T, S, V, 5.0)) < 0.25
+    shear_mix(T, S, V, 5.0, 1, 0.0, 1.0)
+    assert np.nanmin(steadiness(T, S, V, 5.0)) >= 0.25
+
+
+@pytest.mark.parametrize("current,part", [(0.0, 0.0), (1e-9, 0.5), (0.1, 0.5)])
+def test_heavy_over_light_below_the_surface(current, part):
+    # left alone in still water; mixed completely, and no further, where there is a current
+    T, S = salty_column([5.0, 5.0, -0.01, 5.0])
+    V = np.array([0.0, 0.0, current, 0.0, 0.0], complex)
+    S0 = S.copy()
+    shear_mix(T, S, V, 5.0, 1, 0.0, 1.0)
+    moved = part * (S0[3] - S0[2])
+    np.testing.assert_allclose(S - S0, [0, 0, moved, -moved, 0], atol=1e-13)
+    np.testing.assert_allclose(V, [0, 0, current * (1 - part), current * part, 0], atol=1e-16)
+
+
+def test_heavy_over_light_does_not_hold_up_the_rest():
+    # still, unstable layers at the bottom must not use up the passes the current needs
+    T, S = salty_column(np.r_[np.full(20, 0.05), np.full(19, -0.01)])
+    V = np.zeros(40, complex)
+    V[8:12] = 0.6
+    shear_mix(T, S, V, 5.0, 1, 0.0, 1.0)
+    assert np.nanmin(steadiness(T, S, V, 5.0)[:19]) >= 0.25
+
+
+@pytest.mark.parametrize("lat,angle", [(30.0, -0.262512), (-30.0, 0.262512), (90.0, -0.525024)])
+def test_current_turns_right_in_the_north(lat, angle):
+    # 2 * 7.292e-5 * sin(lat) times one hour; positive angles are anticlockwise
+    T, S = salty_column(np.full(9, 5.0))
+    state = {}
+    RULES["pwp"](T, S, state, 5.0, 3600.0, 0.1 + 0j, lat, 0.2)
+    before = state["V"][0]
+    RULES["pwp"](T, S, state, 5.0, 3600.0, 0j, lat, 0.2)
+    assert np.angle(state["V"][0] / before) == pytest.approx(angle, rel=1e-9)
+    assert abs(state["V"][0]) == pytest.approx(abs(before))
+
+
+@pytest.mark.parametrize("dz,dt", [(5.0, 3600.0), (2.5, 3600.0), (5.0, 1800.0)])
+def test_wind_push(dz, dt):
+    # the density steps are too strong to break: the top layer takes the whole push
+    T, S = salty_column(np.full(9, 5.0))
+    state = {}
+    RULES["pwp"](T, S, state, dz, dt, 0.06 - 0.08j, 40.0, 0.2)
+    expected = np.zeros(10, complex)
+    expected[0] = (0.06 - 0.08j) * dt / (1026 * dz)
+    np.testing.assert_allclose(state["V"], expected, rtol=1e-12)
+
+
+def test_current_turns_before_the_new_push():
+    T, S = salty_column(np.full(9, 5.0))
+    state = {}
+    for _ in range(2):
+        RULES["pwp"](T, S, state, 5.0, 3600.0, 0.1 + 0j, 30.0, 0.2)
+    push = 0.1 * 3600 / (1026 * 5)
+    assert state["V"][0] == pytest.approx(push * np.exp(-0.262512j) + push)
+
+
+def test_wind_pushes_the_overturned_layer():
+    T, S = salty_column([0.0, 0.0, -0.01, 5.0, 5.0])
+    state = {}
+    RULES["pwp"](T, S, state, 5.0, 3600.0, 0.1 + 0j, 40.0, 0.2)
+    push = 0.1 * 3600 / (1026 * 20)
+    np.testing.assert_allclose(state["V"], [push] * 4 + [0, 0], rtol=1e-12)
+
+
+def test_pwp_ignores_the_stirring_constant():
+    place = make_place()
+    forcing = make_forcing(place, years=1, dt=21600.0)
+    a = run_column(place, forcing, "pwp", stir_const=0.2)
+    b = run_column(place, forcing, "pwp", stir_const=5.0)
+    np.testing.assert_array_equal(a.T, b.T)
+    np.testing.assert_array_equal(a.mld, b.mld)
+
+
+def test_every_pwp_run_starts_from_rest():
+    place = make_place()
+    forcing = make_forcing(place, years=1, dt=21600.0)
+    first = run_column(place, forcing, "pwp")
+    run_column(place, make_forcing(place, years=1, dt=21600.0, wind=4), "pwp")
+    np.testing.assert_array_equal(run_column(place, forcing, "pwp").mld, first.mld)
+
+    T, S = salty_column(np.full(9, 5.0))
+    state = {}
+    RULES["pwp"](T, S, state, 5.0, 3600.0, 0j, 40.0, 0.2)
+    np.testing.assert_array_equal(state["V"], np.zeros(10))
+
+
+@pytest.mark.parametrize("rule", ["energy", "pwp"])
+@pytest.mark.parametrize("kw", [dict(wind=0), dict(wind=4), dict(fresh_lid=2.0)])
+def test_extreme_knobs_stay_finite(rule, kw):
+    place = make_place()
+    lid = kw.get("fresh_lid", 0.0)
+    forcing = make_forcing(place, years=0.5, wind=kw.get("wind", 1.0))
+    run = run_column(place, forcing, rule, fresh_lid=lid)
+    assert np.isfinite(run.T).all() and np.isfinite(run.S).all()
+    assert np.isfinite(run.mld).all() and (run.mld > 0).all()
+
+
+@pytest.mark.filterwarnings("error")
+def test_net_warming_does_not_upset_pwp():
+    # The steady heat source is negative here and stops at 300 m, where it leaves heavier water
+    # above lighter.
+    month = np.arange(12)
+    place = make_place(T=(28, 20, 12, 11.8, 2), heating=20 - 60 * np.cos(np.pi * month / 6))
+    run = run_column(place, make_forcing(place), "pwp")
+    step = np.diff(density(run.T[-1], run.S[-1]))
+    assert step[59] < 0 and run.depth[59] == 297.5
+    assert np.isfinite(run.T).all() and np.isfinite(run.S).all()
+    assert 0 < run.T.min() and run.T.max() < 40
+    assert run.mld.max() < 200
