@@ -44,36 +44,67 @@ def check_water(run):
               "Do not trust this run.")
 
 
+def show_gap(runs):
+    """Print how far apart two runs are, month by month: in metres, and as a share of the depth."""
+    (name, one), (other, two) = ((name, run.monthly_mld) for name, run in runs.items())
+    gap, middle = np.abs(one - two), (one + two) / 2
+    print("\nThe gap between the two models (monthly means). In %: the gap as a share of the depth,"
+          "\nwhich is taken half-way between the two models.")
+    print(" " * 18 + "".join(f"{month[:3]:>5}" for month in MONTHS))
+    for label, values in ((f"{name} (m)", one), (f"{other} (m)", two), ("gap (m)", gap),
+                          ("gap (%)", 100 * gap / middle)):
+        print(f"{label:18}" + "".join(f"{value:5.0f}" for value in values))
+
+
 def plot_storms(stormy, calm, places):
     """Mixed-layer depth with and without storms: one row for each place, one column for each model.
 
-    ``stormy`` and ``calm`` hold a dict of runs, by model, for each place.
+    ``stormy`` and ``calm`` hold a dict of runs, by model, for each place. Prints the deepest
+    months, and what changes from month to month when the storms are taken away.
     """
     middle = np.arange(12) + 0.5
     _, axes = plt.subplots(len(stormy), 2, figsize=(10, 8), sharex=True, sharey="row",
                            squeeze=False, layout="constrained")
-    print("Deepest month (monthly mean):")
     for row, name in zip(axes, stormy):
         deepest = places[name].mld.max()
         for ax, model in zip(row, stormy[name]):
             color, line, marker = STYLES[LOOKS[model]]
-            for storms, runs, width, inside in (("with storms", stormy, 2.6, color),
-                                                ("no storms", calm, 1.2, "white")):
-                run = runs[name][model]
-                note = " (reached the bottom)" * run.hit_floor
-                ax.plot(middle, run.monthly_mld, color=color, ls=line, marker=marker, lw=width, ms=7,
-                        mfc=inside, label=storms + note)
-                deepest = max(deepest, run.monthly_mld.max())
-                print(f"  {name}, {model}, {storms}: {run.monthly_mld.max():.0f} m in "
-                      f"{MONTHS[run.monthly_mld.argmax()]}{note}")
+            before, after = stormy[name][model], calm[name][model]
+            ax.plot(middle, before.monthly_mld, color=color, ls=line, marker=marker, lw=2.8, ms=7,
+                    label="with storms")
+            ax.plot(middle, after.monthly_mld, color=color, ls="-", marker=marker, lw=1, ms=6,
+                    mfc="white", label="no storms")
             ax.plot(middle, places[name].mld, color="black", ls=":", marker="s", ms=4, lw=1.5,
                     label="2011 maps")
+            deepest = max(deepest, before.monthly_mld.max(), after.monthly_mld.max())
             ax.set_title(f"{name}: {model}", fontweight="bold")
             ax.set_xticks(middle, [month[:3] for month in MONTHS])
             ax.grid(alpha=0.3)
             ax.legend(**LEGEND)
         row[0].set(ylabel="mixed-layer depth (m)", ylim=(1.15 * deepest, 0))
     plt.show()
+
+    models = list(next(iter(stormy.values())))
+    print("Deepest month: depth (m, monthly mean) and month")
+    print(f"{'':16}{'Map':>9}" + "".join(f"{model:>16}" for model in 2 * models))
+    print(" " * 25 + "".join(f"{storms:>16}" for storms in ("storms", "no storms") for _ in models))
+    hit_floor = False
+    for name in stormy:
+        print(f"{name:16}{places[name].mld.max():5.0f} {MONTHS[places[name].mld.argmax()][:3]}", end="")
+        for run in [runs[name][model] for runs in (stormy, calm) for model in models]:
+            cell = f"{run.monthly_mld.max():.0f} {MONTHS[run.monthly_mld.argmax()][:3]}" + "*" * run.hit_floor
+            print(f"{cell:>16}", end="")
+            hit_floor = hit_floor or run.hit_floor
+        print()
+    if hit_floor:
+        print("* reached the bottom of the column: do not trust this depth")
+
+    print("\nWhat changes without storms (m; minus means that the layer is shallower)")
+    print(" " * 31 + "".join(f"{month[:3]:>5}" for month in MONTHS))
+    for name in stormy:
+        for model in models:
+            change = calm[name][model].monthly_mld - stormy[name][model].monthly_mld
+            print(f"{f'{name}, {model}':31}" + "".join(f"{f'{x:+.0f}' if abs(x) >= 0.5 else 0:>5}" for x in change))
 
 
 # Added to the collapsed cell after what notebook 08 has there.
@@ -83,6 +114,8 @@ LEGEND = dict(loc="lower center", bbox_to_anchor=(0.5, 1.07), ncols=3, frameon=F
 
 
 {inspect.getsource(check_water)}
+
+{inspect.getsource(show_gap)}
 
 {inspect.getsource(plot_storms)}"""
 
@@ -114,8 +147,8 @@ The notebook does not give you the answer. You collect the evidence, and you jud
 - Before each run there is a place for **your prediction**. Double-click it and write one, even if you are not
   sure.
 - In Colab, choose *File > Save a copy in Drive* first, or your notes will be lost.
-- **Short of time?** Section 4, the comparison, needs only the two cells of "Set up" and the two rules in
-  section 2.
+- **Short of time?** Section 4, the comparison, needs the two cells of "Set up", the list in section 1, and the
+  two rules in section 2. You can leave out section 3.
 """
 
 SETUP = r"""
@@ -133,16 +166,22 @@ and one salinity in each. They differ in one thing only: how the *wind* mixes th
 both:
 
 - **the start:** the average temperature and salinity of the place, measured from ships;
-- **heating and cooling** at the surface, month by month;
+- **heating and cooling** at the surface, month by month. Cooling acts at the very top. Heating is spread over the
+  top tens of metres, because sunlight reaches down that far before the water has absorbed it;
+- **the density formula,** which says how heavy water of a given temperature and salinity is;
 - **overturning:** when cooling makes the surface water heavier than the water below, it sinks and mixes;
 - **a steady source of heat** (or of cooling) in the top 300 m, which stands in for the currents that bring heat
   in or take it away;
 - **the wind and its storms,** down to every single gust;
 - **how the depth is read off:** the mixed layer ends where the water is 0.03 kg/m³ heavier than near the surface;
-- **what is left out:** rain, evaporation, rivers and ice.
+- **what is left out:** rain, evaporation, rivers and ice. Nothing flows in or out through the sides, and the water
+  as a whole does not rise or sink.
 
 So be careful when the two models agree. They may agree because of a part that they share. Two models that share so
 much are not two independent witnesses.
+
+The layers are 5 m thick. So on any one day the depth moves in steps of 5 m, and it can never come out smaller than
+12.5 m, even where a map shows a thinner layer. Do not blame the mixing rules for that.
 
 A profile can show a kink at 300 m, and a mixed layer may stop there for a while. That is not a feature of the
 ocean: the steady source stops at 300 m.
@@ -157,8 +196,10 @@ ocean: the steady source stops at 300 m.
 - The starting temperature and salinity are averages over the whole year, not the values at the end of summer.
 - *Energy budget:* one number in it, the stirring constant, was chosen by eye so that the column comes near these
   same maps.
-- *PWP:* two numbers in it say when shear wins. They come from studies in the laboratory and at sea, and we did
-  not adjust them to these maps.
+- *PWP:* two numbers in it say when shear wins. They come from studies in the laboratory and at sea, the smaller one
+  also from theory, and we did not adjust them to these maps. But "not adjusted" does not mean "used as designed": PWP
+  was made to follow the daily cycle of heating and cooling and is usually run on finer layers, while here the heating
+  changes only from month to month and the layers are 5 m thick.
 - *PWP:* the water starts at rest and only the wind moves it. Nothing slows the current down, except that it has to
   share its motion with more and more water as the layer deepens.
 """
@@ -187,7 +228,7 @@ PWP is named after Price, Weller and Pinkel, who published it in 1986.
 
 **The current.** The wind pushes the mixed layer along. The Coriolis effect turns the current, to the right in the
 north and to the left in the south, as in the Ekman layer. Here the whole mixed layer moves together, like a slab. The
-water below does not feel the wind.
+water below does not feel the wind directly.
 
 **Shear.** So the mixed layer slides over the water below. Put a pack of cards on the table and push the top card:
 each card slides over the next. A current that changes with depth is called **shear**. Strong shear is unsteady. The
@@ -267,27 +308,33 @@ RUN_1_DIFFER = r"""
 KNOBS = r"""
 ### Your own experiment
 
-Choose a question first, then the knob that tests it. Change **one knob at a time**. The plot compares your run
-with PWP at the same place, left as it is. Until you change a knob, the two are the same.
+Choose a question first, then the knob that tests it. The knob `place` is special: it chooses the setting. The plot
+always compares your run with PWP *at the same place*, left as it is. So if you change only the place, the two curves
+are the same. Choose a place, and then change **one other knob at a time**.
 
 Some questions to start from:
 
 - Double the wind. Does the layer get twice as deep?
-- Put a fresh lid on the North Atlantic. What does it do to the number that decides who wins?
-- Take a place closer to the equator and one far from it. Where does the wind matter more?
+- Is the wind more important close to the equator? Set `wind = 2` at each of two places in turn, one closer to the
+  equator and one far from it, and note how much deeper the layer gets at each. Then ask what else differs between the
+  two places besides their latitude. Can you blame the latitude alone?
+- Set the place to the North Atlantic and put a fresh lid on it. What does the lid do to the number that decides who
+  wins?
 
 Leave `storms` alone if you will do section 4: you will predict its effect there. The stirring constant of notebook 08
 is not here, because PWP has no such number.
 """
 
 KNOBS_GAPS = r"""
-I will change ... from ... to ... I expect the layer to get (deeper / shallower) in the season of ..., because ...
+At (place) ... I will change ... from ... to ... I expect the layer to get (deeper / shallower) in the season of ...,
+because ...
 """
 
 KNOBS_CODE = """
-# ---- knobs: change one at a time ----
+# ---- the setting ----
 place = "North Pacific"   # "North Atlantic", "North Pacific", "Arabian Sea", "Bay of Bengal",
                           # "Southeast Pacific" or "South of Indian Ocean"
+# ---- knobs: change one at a time ----
 wind = 1.0                # multiplies the push of the wind; no units (0 to 2)
 heat = 1.0                # multiplies both the heating and the cooling; no units (0 to 2)
 storms = True             # True: gusty wind. False: the smooth monthly wind
@@ -315,9 +362,9 @@ the push, the resistance, or neither? If the notebook warns you about a run, bel
 COMPARE = r"""
 ## 4. The two models side by side
 
-**In class** this takes about 20 minutes, in pairs: 3 to predict, 5 for runs 2 and 3, 4 for run 4, 5 to fill in the
-table, 3 to discuss. **At home,** do the same steps on your own, and write your answers to the questions under
-"Discuss" in full sentences.
+**In class** this takes about 20 minutes, in pairs: 1 to look at what each place is given, 2 to predict, 5 for runs 2
+and 3, 4 for run 4, 5 to judge, 3 to discuss. **At home,** do the same steps on your own, and write your answers to
+the questions under "Discuss" in full sentences.
 
 In each cell the weather is made *once* and handed to both models. They get the same heating, the same wind and the
 same storms, hour by hour.
@@ -355,13 +402,15 @@ plt.show()
 PREDICT = r"""
 ### Predict
 
-Heating is positive when the ocean gains heat. Look at the figure, and at the list of shared parts in section 1. For each
-place, find the months in which cooling deepens the layer, and the months in which wind must do the work.
+Heating is positive when the ocean gains heat. Look at the figure, and at the list of shared parts in section 1.
+
+You can measure the gap between the two models in two ways: in metres, or as a share of the depth of the layer. A gap
+of 10 m is small when the layer is 1000 m deep, and large when it is 20 m deep.
 
 *Double-click here and fill in the gaps:*
 
-- The two models should agree most in (place, season) ..., because ...
-- They should differ most in (place, season) ..., because ...
+- In metres, the two models will be closest in (place, season) ..., and furthest apart in ..., because ...
+- As a share of the depth, they will be closest in ..., and furthest apart in ..., because ...
 """
 
 RUN_2 = r"""
@@ -369,7 +418,8 @@ RUN_2 = r"""
 """
 
 RUN_2_GAPS = r"""
-In winter the two layers will be (close together / far apart), and in summer (close together / far apart), because ...
+In metres, the gap between the two models will be largest in the month of ..., at about ... m. As a share of the depth,
+it will be largest in ..., because ...
 """
 
 RUN_2_CODE = """
@@ -378,15 +428,19 @@ weather = make_forcing(atlantic)  # made once: both models get the same heating,
 runs[2] = {"Energy budget": run_column(atlantic, weather, "energy"),
            "PWP": run_column(atlantic, weather, "pwp")}
 plot_year(runs[2], atlantic)
+show_gap(runs[2])
 """
 
 RUN_2_DIFFER = r"""
-**How does it differ?**
+**How does it differ?** The table under the figure gives the gap between the models, month by month, in metres and as
+a share of the depth.
 
-- In which months are the two models close together? Which process deepens the layer then: one that they share, or
-  one that they do not?
-- In which months are they apart? Which one is nearer to the map in those months?
-- Is there a season in which both miss the map in the same way? What could cause that, if the two rules are different?
+- In which months is the gap largest in metres? In which months is it largest as a share of the depth? Do the two
+  measures put the months in the same order? Which of the two would you report, and why?
+- Look at the winter. The two models get the same cooling and overturn in the same way. Why are their depths not the
+  same? Go back to the two rules: what does each of them do with the wind in these months?
+- In which months does each model come nearer to the map? Is there a season in which both miss it in the same
+  direction? What could cause that, if the two rules are different?
 """
 
 RUN_3 = r"""
@@ -403,14 +457,17 @@ weather = make_forcing(arabian)   # made once, for both models
 runs[3] = {"Energy budget": run_column(arabian, weather, "energy"),
            "PWP": run_column(arabian, weather, "pwp")}
 plot_year(runs[3], arabian)
+show_gap(runs[3])
 """
 
 RUN_3_DIFFER = r"""
 **How does it differ?**
 
 - The layer can be deep twice in a year here. Which of the two times goes with strong wind, and which with cooling?
-- Compare the two models with each other, season by season, and then with the map.
-- Did the models agree and differ where you said they would?
+- Compare the two models with each other. In which months is the gap largest in metres, and in which as a share of the
+  depth? Is the deeper model the same one as in the North Atlantic?
+- Compare each model with the map, season by season.
+- Look again at what you wrote under "Predict". What would you change?
 
 To try another place, copy the cell of run 3. Change the name of the place, and write `runs[5]` wherever the cell has
 `runs[3]`.
@@ -423,7 +480,7 @@ Now take the made-up gusts away in both places, and leave the smooth monthly win
 push of the wind is the same as before.
 
 The figure has one panel for each place and model. Thick lines with filled markers are the runs you have already
-made, with storms. Thin lines with open markers are the new runs, without storms.
+made, with storms. Thin solid lines with open markers are the new runs, without storms.
 """
 
 RUN_4_GAPS = r"""
@@ -443,10 +500,12 @@ plot_storms(stormy, calm, places)
 
 RUN_4_DIFFER = r"""
 **Which cares more, and why?** Compare across a row to see the two models at one place, and down a column to see one
-model at two places.
+model at two places. The second table under the figure gives the change in each month.
 
-- Which model changes more, and at which place? In which months?
-- Is there a place or a season where the storms hardly matter to either model? What does the mixing there?
+- Which model changes more, and at which place? In which months? Compare each change with the depth of the layer too, as
+  you did for run 2.
+- Look at the North Atlantic in the months when its layer is deepest. Do the storms matter then to both models, to one,
+  or to neither? What does that tell you about how each rule treats a layer that is already deep?
 - *Energy budget:* what does the smooth wind still give the ocean every hour?
 - *PWP:* the smooth wind pushes the same way day after day, while the Coriolis effect keeps turning the current. What
   happens to the speed of the current? What does a gust change?
@@ -456,7 +515,8 @@ model at two places.
 JUDGE = r"""
 ### Judge
 
-First write down what you found: the deepest month and its depth, from the lines printed with runs 2, 3 and 4.
+First write down what you found: the depth in the deepest month, and which month it is. The first table printed under
+run 4 has all the numbers, in the same order as here.
 
 | Place | Map | Energy budget, storms | PWP, storms | Energy budget, no storms | PWP, no storms |
 |---|---|---|---|---|---|
@@ -477,8 +537,8 @@ DISCUSS = r"""
 
 1. The one constant of the energy budget was chosen by eye, with these same maps in view. The two numbers of PWP were
    not. Does a good fit count equally for both?
-2. Pick one month in which the two models agree. Is their agreement evidence that they are right? Which of the shared
-   parts in section 1 could explain it?
+2. Pick a month in which you would say that the two models agree, and say by which measure. Is their agreement
+   evidence that they are right? Which of the shared parts in section 1 could explain it?
 3. The maps come from an ocean model too. What would you need before you said that one of these models fails?
 4. You need the depth of the winter layer in the North Atlantic, and somebody else needs the summer layer in the
    Arabian Sea. Would you both use the same model? What result would change your mind?

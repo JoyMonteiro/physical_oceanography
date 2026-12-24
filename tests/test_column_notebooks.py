@@ -2,6 +2,7 @@
 
 import re
 import shutil
+import subprocess
 import sys
 import types
 from http.client import IncompleteRead
@@ -50,7 +51,7 @@ def write_forcing(path):
     xr.Dataset({"heating": (dims, 80 * season), "stress": (dims, 0.08 - 0.04 * season),
                 "mld": (dims, 60 - 40 * season)},
                coords={"place": PLACES, "month": np.arange(1, 13), "lat": ("place", lat)},
-               ).to_netcdf(path)
+               ).to_netcdf(path, format="NETCDF3_64BIT")  # like the real one
     return path
 
 
@@ -312,8 +313,8 @@ def test_a_file_that_appears_while_the_box_is_open_is_left_alone(colab, empty, n
     assert Path.cwd() == empty
 
 
-@pytest.mark.parametrize("name,said", [("forcing_2011.nc", "gone.nc"), ("woce_sites.nc", "woce_sites.nc")])
-def test_a_link_to_a_file_that_is_gone_is_named_and_left_alone(colab, empty, monkeypatch, capsys, name, said):
+@pytest.mark.parametrize("name", ["forcing_2011.nc", "woce_sites.nc"])
+def test_a_link_to_a_file_that_is_gone_is_named_and_left_alone(colab, empty, monkeypatch, capsys, name):
     monkeypatch.setattr(column_core, "urlopen", lambda url, **options: Reply(b"<html>"))
     colab({"forcing_2011.nc": GOOD})
     write_forcing(empty / "forcing_2011.nc")
@@ -321,25 +322,94 @@ def test_a_link_to_a_file_that_is_gone_is_named_and_left_alone(colab, empty, mon
     (empty / name).symlink_to("gone.nc")
     with pytest.raises(Stopped):
         find_data()
-    assert str(empty / said) in capsys.readouterr().out
+    assert f"{empty / name} (a link to a file that is gone)" in capsys.readouterr().out
     assert (empty / name).is_symlink() and not (empty / "gone.nc").exists()
     assert colab.boxes == []
 
 
-@pytest.mark.parametrize("unreadable", ["woce_sites.nc", "forcing_2011.nc"])
-def test_a_missing_library_is_not_called_a_damaged_file(empty, monkeypatch, unreadable):
+def find_without(blocked, folder, before=""):
+    """Run find_data() in ``folder`` in a new Python that has none of the ``blocked`` libraries."""
+    script = f"""
+import sys
+sys.path.insert(0, {str(ROOT / "notebooks")!r})
+for name in {blocked!r}:
+    sys.modules[name] = None  # Python then behaves as if it were not installed
+import column_core
+{before}
+column_core.find_data()
+print("found")
+"""
+    return subprocess.run([sys.executable, "-c", script], cwd=folder, capture_output=True, text=True)
+
+
+READERS = ["netCDF4", "h5netcdf", "scipy"]  # what xarray can read these files with
+
+
+def test_a_missing_library_is_not_called_a_damaged_file(empty):
     shutil.copy(WOCE_SITES, empty)
     write_forcing(empty / "forcing_2011.nc")
-    open_dataset = xr.open_dataset
+    done = find_without(READERS, empty)
+    assert done.returncode != 0
+    assert "no library" in done.stdout and "pip install netCDF4" in done.stdout
+    assert not re.search("damaged|[Dd]elete", done.stdout)
+    assert "found" in find_without([], empty).stdout
+    assert "found" in find_without(["netCDF4", "h5netcdf"], empty).stdout  # scipy is enough
 
-    def without_library(path):
-        if Path(path).name == unreadable:
-            raise ImportError("no library can read this format")
-        return open_dataset(path)
 
-    monkeypatch.setattr(column_core.xr, "open_dataset", without_library)
-    with pytest.raises(ImportError, match="no library"):
-        find_data()
+def test_a_missing_library_is_not_called_a_bad_download(empty):
+    before = f"""
+import io
+content = open({str(WOCE_SITES)!r}, "rb").read()
+column_core.urlopen = lambda url, **options: io.BytesIO(content)
+"""
+    done = find_without(READERS, empty, before)
+    assert "no library" in done.stdout and "internet" not in done.stdout
+    assert list(empty.iterdir()) == []
+
+
+def test_a_broken_library_shows_its_own_error(empty):
+    shutil.copy(WOCE_SITES, empty)  # scipy is there, but the part that reads the file is not
+    done = find_without(["netCDF4", "h5netcdf", "scipy.io"], empty)
+    assert "import of scipy.io halted" in done.stderr and "damaged" not in done.stdout
+
+
+@pytest.mark.parametrize("there", ["a file", "link"])
+@pytest.mark.parametrize("reply", [WOCE_SITES.read_bytes(), b"<html>Please log in</html>"],
+                         ids=["good", "bad"])
+def test_what_appears_during_the_download_is_left_alone(empty, monkeypatch, there, reply):
+    appeared = empty / "woce_sites.nc"
+
+    def urlopen(url, **options):
+        if there == "link":
+            appeared.symlink_to("gone.nc")
+        else:
+            appeared.write_bytes(b"somebody's work")
+        return Reply(reply)
+
+    monkeypatch.setattr(column_core, "urlopen", urlopen)
+    if reply == WOCE_SITES.read_bytes():
+        path = find_woce()
+        assert path.read_bytes() == reply and path.name != appeared.name
+        assert find_woce() == path  # found again, without a second download
+    else:
+        with pytest.raises(Stopped):
+            find_woce()
+        assert list(empty.iterdir()) == [appeared]
+    if there == "link":
+        assert appeared.is_symlink() and not (empty / "gone.nc").exists()
+    else:
+        assert appeared.read_bytes() == b"somebody's work"
+
+
+@pytest.mark.parametrize("reply", [WOCE_SITES.read_bytes(), b"<html>Please log in</html>"],
+                         ids=["good", "bad"])
+def test_the_deep_column_leaves_a_link_alone(module, empty, capsys, reply):
+    (empty / "woce_sites.nc").symlink_to("gone.nc")
+    run_cells(module, MODEL)
+    module.urlopen = lambda url, **options: Reply(reply)
+    message = stops_with(module, DEEP, capsys)
+    assert str(empty / "woce_sites.nc") in message and "a link to a file that is gone" in message
+    assert (empty / "woce_sites.nc").is_symlink() and not (empty / "gone.nc").exists()
 
 
 @pytest.mark.parametrize("folder", ["data", "../data", "."])
@@ -649,6 +719,9 @@ def test_09_reads_as_it_should():
         for word in ("best model", "correct model", "winner"):
             assert word not in " ".join(cell.source.lower().split())
     assert "stir_const" not in find_cell(build_09.build(), KNOBS).source
+    # the minutes for the class add up to those announced
+    plan = re.search(r"about (\d+) minutes.*?\*\*At home", prose, re.DOTALL)
+    assert sum(map(int, re.findall(r"(?<= )(\d+) (?:to|for)\b", plan[0]))) == int(plan[1]) == 20
     # every run comes after a place to write a prediction, and is followed by questions
     for run in (RUN_1, KNOBS, RUN_2, RUN_3, RUN_4):
         i = next(i for i, cell in enumerate(cells) if cell.cell_type == "code" and run in cell.source)
@@ -687,6 +760,34 @@ def test_09_runs_from_top_to_bottom(executed_09):
     figures = [output for cell in executed_09.cells for output in cell.get("outputs", [])
                if "image/png" in output.get("data", {})]
     assert len(figures) == 6
+    # the gap between the models follows from the depths printed above it
+    for run in (RUN_2, RUN_3):
+        rows = table_rows(printed(find_cell(executed_09, run)))
+        energy, pwp = rows["Energy budget (m)"], rows["PWP (m)"]
+        assert len(energy) == 12 and (energy != pwp).any()
+        np.testing.assert_allclose(rows["gap (m)"], np.abs(energy - pwp), atol=1.01)
+        share = 200 * np.abs(energy - pwp) / (energy + pwp)
+        np.testing.assert_allclose(rows["gap (%)"], share, atol=101 / np.minimum(energy, pwp).min() + 0.51)
+
+
+def table_rows(text):
+    """The rows of twelve whole numbers in what a cell prints, by their label."""
+    rows = re.findall(r"(?m)^ *(\S.*?)((?: +[+-]?\d+){12})$", text)
+    assert len({label for label, _ in rows}) == len(rows)
+    return {label: np.array(numbers.split(), int) for label, numbers in rows}
+
+
+def test_09_gap_between_the_models(module, capsys):
+    exec(find_cell(build_09.build(), MODEL).source, vars(module))
+    one, two = np.array([100.0, 300, 20] + [50] * 9), np.array([110.0, 260, 20] + [12.5] * 9)
+    module.show_gap({"Energy budget": types.SimpleNamespace(monthly_mld=one),
+                     "PWP": types.SimpleNamespace(monthly_mld=two)})
+    out = capsys.readouterr().out
+    rows = table_rows(out)
+    assert re.search(" +".join(name[:3] for name in column_core.MONTHS), out)
+    np.testing.assert_array_equal(rows["Energy budget (m)"], one)
+    np.testing.assert_array_equal(rows["gap (m)"], [10, 40, 0] + [38] * 9)
+    np.testing.assert_array_equal(rows["gap (%)"], [10, 14, 0] + [120] * 9)
 
 
 def test_09_without_the_forcing_file(empty):
@@ -743,11 +844,13 @@ def test_09_results_carry_the_right_names(folder, module):
     shown = []
     module.plot_year = lambda runs, place: shown.append((runs, place.name))
     module.plot_storms = lambda stormy, calm, places: shown.append((stormy, calm))
+    module.show_gap = lambda runs: shown.append(runs)
     cells_09(module, RUN_2, RUN_3, RUN_4)
     names = ("North Atlantic", "Arabian Sea")
     stormy, calm = ({name: {MODELS[rule]: (name, storms, rule) for rule in MODELS} for name in names}
                     for storms in (True, False))
-    assert shown == [(stormy[name], name) for name in names] + [(stormy, calm)]
+    assert shown == [part for name in names for part in ((stormy[name], name), stormy[name])
+                     ] + [(stormy, calm)]
     assert module.runs[4] == calm
 
 
@@ -893,6 +996,9 @@ def test_09_models_keep_their_look(folder, module):
                 if name.startswith("_") or "maps" in name:
                     continue
                 model = "PWP" if "PWP" in name + ax.get_title() else "Energy budget"
+                if name.startswith("no storms"):
+                    assert line.get_linestyle() == "-" and line.get_linewidth() < 2
+                    continue
                 kind = "yours" if "your knobs" in name else "a model"
                 looks.setdefault((model, kind), set()).add(
                     (line.get_color(), line.get_linestyle(), line.get_marker()))
@@ -922,5 +1028,19 @@ def test_09_storm_figure(folder, module, capsys):
     assert all(ax.get_ylim()[0] > ax.get_ylim()[1] == 0 for ax in axes)
     assert axes[0].get_ylim() == axes[1].get_ylim() and axes[2].get_ylim() == axes[3].get_ylim()
     out = capsys.readouterr().out
-    assert "111 m in December" in out and "811 m in December" in out
+    # one row for each place, in the order of the table that students fill in
+    table = {name: re.search(rf"(?m)^{name} +(\d.*)$", out)[1].split("  ") for name in stormy}
+    values = {name: [cell.strip() for cell in row if cell.strip()] for name, row in table.items()}
+    assert [cell[4:] for cell in values["North Atlantic"][1:]] == ["Dec", "Dec", "Dec", "Dec*"]
+    assert [cell[:3] for cell in values["North Atlantic"][1:]] == ["111", "211", "511", "611"]
+    assert [cell[:3] for cell in values["Arabian Sea"][1:]] == ["311", "411", "711", "811"]
+    assert values["Arabian Sea"][0] == "100 Jan"  # the made-up map
     assert out.count("reached the bottom") == 1
+    changes = table_rows(out)
+    assert len(changes) == 4 and all((change == 400).all() for change in changes.values())
+
+
+def test_09_the_place_is_not_one_of_the_knobs():
+    source = find_cell(build_09.build(), KNOBS).source
+    setting, knobs = source.split("# ---- knobs: change one at a time ----")
+    assert "place = " in setting and "place = " not in knobs.split("# ---- end of knobs")[0]

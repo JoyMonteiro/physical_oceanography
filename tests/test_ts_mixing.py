@@ -121,7 +121,7 @@ def test_words_that_do_not_belong(word):
 def test_woce_finder_is_the_one_of_notebook_08():
     tools = find_cell(build_10.build(), TOOLS).source
     model = build_08.core_cells(["energy"])[0].source
-    for name in ("find_woce", "_look_for", "_is_woce", "_holds", "_stop"):
+    for name in ("find_woce", "_keep", "_look_for", "_is_woce", "_holds", "_stop"):
         source = re.search(rf"def {name}\(.*?(?=\n\n\n)", tools, re.DOTALL)[0]
         assert source in model
 
@@ -533,6 +533,16 @@ def test_missing_data_file(cells, monkeypatch, capsys):
     cells.space.urlopen = urlopen
     cells(DATA, PACIFIC)
     assert asked == [column_core.WOCE_URL]
+
+
+def test_a_link_to_a_file_that_is_gone_is_left_alone(cells, capsys):
+    path = cells.folder / "woce_sites.nc"
+    path.unlink()
+    path.symlink_to("gone.nc")
+    cells(TOOLS, FORMULAS)
+    cells.space.urlopen = lambda url, **options: Reply(WOCE_SITES.read_bytes())
+    assert str(path) in stops(cells, capsys, DATA)
+    assert path.is_symlink() and not (cells.folder / "gone.nc").exists()
 
 
 # ----------------------------------------------------------------- the whole notebook

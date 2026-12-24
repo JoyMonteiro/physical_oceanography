@@ -380,8 +380,10 @@ def constants(module, *names):
 TOOLS_START = '''
 #@title The tools (run this cell; you do not need to read it) { display-mode: "form" }
 import importlib
+import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
@@ -416,7 +418,7 @@ def tools():
         "\n".join([constants(column_core, "WOCE_URL", "PLACES"),
                    constants(here, "TS_PLACES", "MIXTURE", "SALT", "HEAT", "DEEPEST")]),
         source(column_core.Stopped, column_core._stop, column_core._holds, column_core._is_woce,
-               column_core._look_for, column_core.find_woce),
+               column_core._look_for, column_core._keep, column_core.find_woce),
         source(load_gsw, Profile, Profiles, load_profiles, check, three, table, ts_axes, density_lines,
                two_waters, draw_two, choose_waters, mix_two, compare_formulas, look_style, show_profiles,
                mix_ocean),

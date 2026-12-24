@@ -239,10 +239,17 @@ class Run:
 
 def _holds(path, variables, dim, names):
     """True if the file opens and has these variables, and these names along ``dim``."""
+    # Without a library that reads this kind of file, xarray fails as it does for a damaged one.
+    if not {"netcdf4", "scipy"} & set(xr.backends.list_engines()):
+        _stop("There is no library here that can read the data files. The files may be fine. "
+              'Run "!pip install netCDF4" in a new cell, restart the session, and begin again '
+              "from the top.")
     try:
         with xr.open_dataset(path) as ds:
             ds.load()
             return set(variables) <= set(ds.variables) and set(names) <= set(ds[dim].values)
+    except ImportError:  # the library itself is broken
+        raise
     except Exception:  # noqa: BLE001  (the error depends on where the damage is)
         return False
 
@@ -251,21 +258,7 @@ def _is_woce(path):
     return _holds(path, ("theta", "salinity"), "site", (*PLACES, "Subtropical North Pacific"))
 
 
-def _need_library(path):
-    """Raise ImportError if a library is missing that reads ``path``.
-
-    _holds() cannot tell that from a damaged file, and says False for both.
-    """
-    try:
-        xr.open_dataset(path).close()
-    except ImportError:
-        raise
-    except Exception:  # noqa: BLE001, S110  (a damaged file: _holds() deals with it)
-        pass
-
-
 def _is_forcing(path):
-    _need_library(path)
     return _holds(path, ("heating", "stress", "mld", "lat"), "place", PLACES)
 
 
@@ -273,37 +266,18 @@ def _look_for(pattern, is_right):
     """First right file in data/, ../data/ or the working folder; None if there is no such file.
 
     If there are files but none is right, the cell stops and names them. They are not removed:
-    they may be somebody's only copy.
+    they may be somebody's only copy. A link to a file that is gone counts as a file here.
     """
     found = [path for folder in ("data", "../data", ".") for path in sorted(Path(folder).glob(pattern))]
     for path in found:
         if is_right(path):
             return path
     if found:
-        _stop(f"Cannot use {' or '.join(str(path.resolve()) for path in found)}: it is damaged, "
+        names = [os.path.abspath(path) + " (a link to a file that is gone)" * (not path.exists())
+                 for path in found]
+        _stop(f"Cannot use {' or '.join(names)}: it is damaged, "
               "or it is not the right file. Delete or replace it, then run this cell again.")
     return None
-
-
-def find_woce():
-    """Path of woce_sites.nc, which is fetched from the public repository if it is not here."""
-    path = _look_for("woce_sites.nc", _is_woce)
-    if path is None:
-        path = Path("woce_sites.nc")
-        try:
-            with urlopen(WOCE_URL, timeout=30) as reply:
-                content = reply.read()
-        except (OSError, HTTPException) as error:
-            problem = error
-        else:
-            path.write_bytes(content)
-            if _is_woce(path):
-                return path
-            path.unlink()
-            problem = "something else came back"
-        _stop(f"Could not fetch woce_sites.nc ({problem}). "
-              "Check the internet connection, then run this cell again.")
-    return path
 
 
 def _keep(content, name, is_right):
@@ -326,6 +300,24 @@ def _keep(content, name, is_right):
                 number += 1
                 path = Path(name).with_stem(f"{Path(name).stem} ({number})")
         os.replace(new, path)
+    return path
+
+
+def find_woce():
+    """Path of woce_sites.nc, which is fetched from the public repository if it is not here."""
+    path = _look_for("woce_sites*.nc", _is_woce)
+    if path is None:
+        try:
+            with urlopen(WOCE_URL, timeout=30) as reply:
+                content = reply.read()
+        except (OSError, HTTPException) as error:
+            problem = error
+        else:
+            path = _keep(content, "woce_sites.nc", _is_woce)
+            problem = "something else came back"
+    if path is None:
+        _stop(f"Could not fetch woce_sites.nc ({problem}). "
+              "Check the internet connection, then run this cell again.")
     return path
 
 
@@ -355,13 +347,6 @@ def find_data():
     The second file is not public. If it is missing, Colab shows an upload box; elsewhere the
     cell stops with a message.
     """
-    places = [Path(folder, "woce_sites.nc") for folder in ("data", "../data", ".")]
-    found = [path for path in places if path.exists()]
-    for path in found:
-        _need_library(path)
-    if not found and places[-1].is_symlink():  # find_woce() would write through the link
-        _stop(f"{places[-1].absolute()} is a link to a file that is gone. "
-              "Delete or replace it, then run this cell again.")
     woce = find_woce()
     path = _look_for("forcing_2011*.nc", _is_forcing)  # a second download is "forcing_2011 (1).nc"
     if path is None and "google.colab" in sys.modules:
